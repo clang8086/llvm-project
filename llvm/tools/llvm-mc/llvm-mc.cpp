@@ -643,6 +643,10 @@ int main(int argc, char **argv) {
       OS = BOS.get();
     }
 
+    if (!TheTarget->hasMCAsmBackend()) {
+      WithColor::error() << "target does not support object emission\n";
+      return 1;
+    }
     MCCodeEmitter *CE = TheTarget->createMCCodeEmitter(*MCII, Ctx);
     MCAsmBackend *MAB = TheTarget->createMCAsmBackend(*STI, *MRI, MCOptions);
     Str.reset(TheTarget->createMCObjectStreamer(

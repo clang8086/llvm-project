@@ -630,6 +630,7 @@ set(LLVM_ALL_EXPERIMENTAL_TARGETS
   ARC
   CSKY
   DirectX
+  I8086
   M68k
   Xtensa
 )

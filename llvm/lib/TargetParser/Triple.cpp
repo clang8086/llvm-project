@@ -92,6 +92,8 @@ StringRef Triple::getArchTypeName(ArchType Kind) {
     return "mips";
   case mipsel:
     return "mipsel";
+  case i8086:
+    return "i8086";
   case msp430:
     return "msp430";
   case nvptx64:
@@ -516,6 +518,7 @@ Triple::ArchType Triple::getArchTypeForLLVMName(StringRef Name) {
       .Case("mipsel", mipsel)
       .Case("mips64", mips64)
       .Case("mips64el", mips64el)
+      .Case("i8086", i8086)
       .Case("msp430", msp430)
       .Case("ppc64", ppc64)
       .Case("ppc32", ppc)
@@ -666,6 +669,7 @@ Triple::ArchType Triple::parseArch(StringRef ArchName) {
           .Case("thumbeb", Triple::thumbeb)
           .Case("avr", Triple::avr)
           .Case("m68k", Triple::m68k)
+          .Case("i8086", Triple::i8086)
           .Case("msp430", Triple::msp430)
           .Cases({"mips", "mipseb", "mipsallegrex", "mipsisa32r6", "mipsr6"},
                  Triple::mips)
@@ -1026,6 +1030,7 @@ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
   case Triple::mips64:
   case Triple::mips64el:
   case Triple::mips:
+  case Triple::i8086:
   case Triple::msp430:
   case Triple::nvptx64:
   case Triple::nvptx:
@@ -1779,6 +1784,7 @@ unsigned Triple::getArchPointerBitWidth(llvm::Triple::ArchType Arch) {
     return 0;
 
   case llvm::Triple::avr:
+  case Triple::i8086:
   case llvm::Triple::msp430:
     return 16;
 
@@ -1887,6 +1893,7 @@ Triple Triple::get32BitArchVariant() const {
   case Triple::avr:
   case Triple::bpfeb:
   case Triple::bpfel:
+  case Triple::i8086:
   case Triple::msp430:
   case Triple::systemz:
   case Triple::ve:
@@ -2005,6 +2012,7 @@ Triple Triple::get64BitArchVariant() const {
   case Triple::kalimba:
   case Triple::lanai:
   case Triple::m68k:
+  case Triple::i8086:
   case Triple::msp430:
   case Triple::r600:
   case Triple::shave:
@@ -2131,6 +2139,7 @@ Triple Triple::getBigEndianArchVariant() const {
   case Triple::kalimba:
   case Triple::loongarch32:
   case Triple::loongarch64:
+  case Triple::i8086:
   case Triple::msp430:
   case Triple::nvptx64:
   case Triple::nvptx:
@@ -2271,6 +2280,7 @@ bool Triple::isLittleEndian() const {
   case Triple::loongarch64:
   case Triple::mips64el:
   case Triple::mipsel:
+  case Triple::i8086:
   case Triple::msp430:
   case Triple::nvptx64:
   case Triple::nvptx:
@@ -2544,6 +2554,7 @@ ExceptionHandling Triple::getDefaultExceptionHandling() const {
   case Triple::hexagon:
   case Triple::lanai:
   case Triple::m68k:
+  case Triple::i8086:
   case Triple::msp430:
   case Triple::systemz:
   case Triple::xcore:
