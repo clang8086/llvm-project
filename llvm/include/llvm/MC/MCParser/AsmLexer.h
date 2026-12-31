@@ -65,6 +65,7 @@ class AsmLexer {
   bool IsAtStartOfStatement = true;
   bool LexMasmHexFloats = false;
   bool LexMasmIntegers = false;
+  bool LexNasmIntegers = false;
   bool LexMasmStrings = false;
   bool LexMotorolaIntegers = false;
   bool UseMasmDefaultRadix = false;
@@ -164,6 +165,9 @@ public:
   /// Set whether to lex masm-style binary (e.g., 0b1101) and radix-specified
   /// literals (e.g., 0ABCh [hex], 576t [decimal], 77o [octal], 1101y [binary]).
   void setLexMasmIntegers(bool V) { LexMasmIntegers = V; }
+
+  /// Accept radix suffixes and 0b/0x prefixes, keeping leading zeros decimal.
+  void setLexNasmIntegers(bool V) { LexNasmIntegers = V; }
 
   /// Set whether to use masm-style default-radix integer literals. If disabled,
   /// assume decimal unless prefixed (e.g., 0x2c [hex], 077 [octal]).

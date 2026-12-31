@@ -7,10 +7,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "I8086MCTargetDesc.h"
+#include "I8086Codec.h"
 #include "TargetInfo/I8086TargetInfo.h"
 #include "llvm/MC/MCAsmInfoELF.h"
 #include "llvm/MC/MCCodeEmitter.h"
+#include "llvm/MC/MCExpr.h"
+#include "llvm/MC/MCFixup.h"
 #include "llvm/MC/MCInstPrinter.h"
 #include "llvm/MC/MCInstrInfo.h"
 #include "llvm/MC/MCRegisterInfo.h"
@@ -32,6 +34,7 @@ public:
   explicit I8086MCAsmInfo(const MCTargetOptions &Options)
       : MCAsmInfoELF(Options) {
     CodePointerSize = 2;
+    DollarIsPC = true;
     CalleeSaveStackSlotSize = 2;
     CommentString = ";";
     SeparatorString = "{";
@@ -42,38 +45,63 @@ class I8086InstPrinter final : public MCInstPrinter {
 public:
   using MCInstPrinter::MCInstPrinter;
   std::pair<const char *, uint64_t>
-  getMnemonic(const MCInst &MI) const override;
-  void printInstruction(const MCInst *MI, uint64_t Address, raw_ostream &OS);
-  static const char *getRegisterName(MCRegister Reg);
-
-  void printInst(const MCInst *MI, uint64_t Address, StringRef Annot,
-                 const MCSubtargetInfo &STI, raw_ostream &OS) override {
-    printInstruction(MI, Address, OS);
+  getMnemonic(const MCInst &MI) const override {
+    return {I8086::lookupForm(MI.getOpcode())->name().data(), 0};
+  }
+  void printInst(const MCInst *MI, uint64_t, StringRef Annot,
+                 const MCSubtargetInfo &, raw_ostream &OS) override {
+    I8086::print(*MI, OS, MAI);
     printAnnotation(OS, Annot);
   }
 };
-
 class I8086MCCodeEmitter final : public MCCodeEmitter {
-  const MCInstrInfo &MII;
+  MCContext &Ctx;
 
 public:
-  explicit I8086MCCodeEmitter(const MCInstrInfo &MII) : MII(MII) {}
+  explicit I8086MCCodeEmitter(MCContext &Ctx) : Ctx(Ctx) {}
   void encodeInstruction(const MCInst &MI, SmallVectorImpl<char> &CB,
                          SmallVectorImpl<MCFixup> &Fixups,
-                         const MCSubtargetInfo &STI) const override {
-    const MCInstrDesc &Desc = MII.get(MI.getOpcode());
-    if (Desc.getSize() != 1)
-      reportUnsupportedInst(MI);
-    CB.push_back(static_cast<char>(Desc.TSFlags & 0xff));
+                         const MCSubtargetInfo &) const override {
+    using namespace I8086;
+    const Form &F = *lookupForm(MI.getOpcode());
+    auto get = [&](unsigned N) { return MI.getOperand(N).getImm(); };
+    auto field = [&](unsigned N, unsigned Width, bool Relative = false) {
+      if (!Width)
+        return;
+      const auto &O = MI.getOperand(N);
+      if (O.isExpr()) {
+        const MCExpr *Expr = O.getExpr();
+        // ELF PC-relative relocations use the field address, not the next IP.
+        if (Relative)
+          Expr = MCBinaryExpr::create(MCBinaryExpr::Sub, Expr,
+                                      MCConstantExpr::create(Width, Ctx), Ctx,
+                                      MI.getLoc());
+        Fixups.push_back(MCFixup::create(
+            CB.size(), Expr, MCFixup::getDataKindForSize(Width), Relative));
+        CB.append(Width, 0);
+      } else
+        for (unsigned J = 0; J < Width; ++J)
+          CB.push_back(get(N) >> (8 * J));
+    };
+    if (get(Prefix))
+      CB.push_back(get(Prefix));
+    if (get(Override))
+      CB.push_back(get(Override));
+    CB.push_back(F.Byte | get(OpBits));
+    if (F.hasRM())
+      CB.push_back(get(ModRM));
+    field(Disp, dispSize(F, get(ModRM)));
+    field(Imm, F.immSize(), F.relative());
+    if (F.A == FarPtr)
+      field(FarSegment, 2);
   }
 };
 } // namespace
 
-#include "I8086GenAsmWriter.inc"
-
 extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void
 LLVMInitializeI8086TargetMC() {
   Target &T = getTheI8086Target();
+  I8086::registerBackend(T);
   TargetRegistry::RegisterMCAsmInfo(
       T,
       [](const MCRegisterInfo &, const Triple &, const MCTargetOptions &Opts)
@@ -99,7 +127,7 @@ LLVMInitializeI8086TargetMC() {
         return Variant == 0 ? new I8086InstPrinter(MAI, MII, MRI) : nullptr;
       });
   TargetRegistry::RegisterMCCodeEmitter(
-      T, [](const MCInstrInfo &MII, MCContext &) -> MCCodeEmitter * {
-        return new I8086MCCodeEmitter(MII);
+      T, [](const MCInstrInfo &, MCContext &Ctx) -> MCCodeEmitter * {
+        return new I8086MCCodeEmitter(Ctx);
       });
 }

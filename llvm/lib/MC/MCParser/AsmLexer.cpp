@@ -411,7 +411,7 @@ AsmToken AsmLexer::LexDigit() {
   // MASM-flavor octal integer: [0-7]+[oOqQ]
   // MASM-flavor decimal integer: [0-9]+[tT] (if DefaultRadix < 16, [dDtT])
   // MASM-flavor hexadecimal integer: [0-9][0-9a-fA-F]*[hH]
-  if (LexMasmIntegers && isdigit(CurPtr[-1])) {
+  if ((LexMasmIntegers || LexNasmIntegers) && isdigit(CurPtr[-1])) {
     const char *FirstNonBinary =
         (CurPtr[-1] != '0' && CurPtr[-1] != '1') ? CurPtr - 1 : nullptr;
     const char *FirstNonDecimal =
@@ -544,7 +544,8 @@ AsmToken AsmLexer::LexDigit() {
   // HLASM-flavour decimal integer: [0-9][0-9]*
   // FIXME: Later on, support for fb for HLASM has to be added in
   // as they probably would be needed for asm goto
-  if (LexHLASMIntegers || CurPtr[-1] != '0' || CurPtr[0] == '.') {
+  bool NasmDecimal = LexNasmIntegers && isDigit(*CurPtr);
+  if (LexHLASMIntegers || NasmDecimal || CurPtr[-1] != '0' || CurPtr[0] == '.') {
     unsigned Radix = doHexLookAhead(CurPtr, 10, LexMasmIntegers);
 
     if (!LexHLASMIntegers) {
