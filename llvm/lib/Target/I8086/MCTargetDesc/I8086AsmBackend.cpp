@@ -17,24 +17,24 @@ using namespace llvm;
 using namespace llvm::I8086;
 
 namespace {
-// Use the same ELF32 relocation convention as GNU as .code16.
+// Tiny-model offsets share a single address space. Store addends in place.
 class Writer final : public MCELFObjectTargetWriter {
 public:
   Writer()
-      : MCELFObjectTargetWriter(false, ELF::ELFOSABI_NONE, ELF::EM_386, false) {
+      : MCELFObjectTargetWriter(false, ELF::ELFOSABI_NONE, ELF::EM_8086, false) {
   }
   unsigned getRelocType(const MCFixup &Fixup, const MCValue &,
                         bool PC) const override {
     switch (Fixup.getKind()) {
     case FK_Data_1:
-      return PC ? ELF::R_386_PC8 : ELF::R_386_8;
+      return PC ? ELF::R_8086_PC8 : ELF::R_8086_8;
     case FK_Data_2:
-      return PC ? ELF::R_386_PC16 : ELF::R_386_16;
+      return PC ? ELF::R_8086_PC16 : ELF::R_8086_16;
     case FK_Data_4:
-      return PC ? ELF::R_386_PC32 : ELF::R_386_32;
+      return PC ? ELF::R_8086_PC32 : ELF::R_8086_32;
     default:
       getContext().reportError(Fixup.getLoc(), "unsupported relocation");
-      return ELF::R_386_NONE;
+      return ELF::R_8086_NONE;
     }
   }
 };

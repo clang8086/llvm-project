@@ -325,6 +325,7 @@ enum {
   EM_VE = 251,            // NEC SX-Aurora VE
   EM_CSKY = 252,          // C-SKY 32-bit processor
   EM_LOONGARCH = 258,     // LoongArch
+  EM_8086 = 0x8086,       // Intel 8086 (private to this fork)
 };
 
 // Object file classes.
@@ -1030,6 +1031,11 @@ enum : unsigned {
   EF_MSP430_MACH_MSP430x46 = 46,
   EF_MSP430_MACH_MSP430x47 = 47,
   EF_MSP430_MACH_MSP430x54 = 54,
+};
+
+// ELF relocation types for Intel 8086.
+enum {
+#include "ELFRelocs/I8086.def"
 };
 
 // ELF Relocation types for MSP430

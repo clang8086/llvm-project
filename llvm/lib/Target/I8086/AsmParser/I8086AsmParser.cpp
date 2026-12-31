@@ -315,6 +315,7 @@ public:
                  const MCInstrInfo &MII)
       : MCTargetAsmParser(STI, MII) {
     MCAsmParserExtension::Initialize(Parser);
+    Parser.addAliasForDirective(".word", ".2byte");
   }
   void onBeginOfFile() override {
     getParser().getLexer().setLexNasmIntegers(true);

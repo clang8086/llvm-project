@@ -199,6 +199,7 @@ void ScalarEnumerationTraits<ELFYAML::ELF_EM>::enumeration(
   ECase(EM_M32);
   ECase(EM_SPARC);
   ECase(EM_386);
+  ECase(EM_8086);
   ECase(EM_68K);
   ECase(EM_88K);
   ECase(EM_IAMCU);
@@ -873,6 +874,9 @@ void ScalarEnumerationTraits<ELFYAML::ELF_REL>::enumeration(
     break;
   case ELF::EM_HEXAGON:
 #include "llvm/BinaryFormat/ELFRelocs/Hexagon.def"
+    break;
+  case ELF::EM_8086:
+#include "llvm/BinaryFormat/ELFRelocs/I8086.def"
     break;
   case ELF::EM_386:
   case ELF::EM_IAMCU:

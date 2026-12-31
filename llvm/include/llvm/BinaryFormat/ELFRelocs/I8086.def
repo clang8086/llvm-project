@@ -1,0 +1,13 @@
+#ifndef ELF_RELOC
+#error "ELF_RELOC must be defined"
+#endif
+
+// Keep flat REL field types numerically compatible with i386 ELF objects.
+// A 32-bit data field does not imply a 32-bit pointer or instruction.
+ELF_RELOC(R_8086_NONE,  0)
+ELF_RELOC(R_8086_32,    1)
+ELF_RELOC(R_8086_PC32,  2)
+ELF_RELOC(R_8086_16,   20)
+ELF_RELOC(R_8086_PC16, 21)
+ELF_RELOC(R_8086_8,    22)
+ELF_RELOC(R_8086_PC8,  23)

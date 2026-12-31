@@ -20,6 +20,7 @@ uint16_t ELF::convertArchNameToEMachine(StringRef Arch) {
       .Case("m32", EM_M32)
       .Case("sparc", EM_SPARC)
       .Case("386", EM_386)
+      .Cases({"8086", "i8086"}, EM_8086)
       .Case("68k", EM_68K)
       .Case("88k", EM_88K)
       .Case("iamcu", EM_IAMCU)
@@ -236,6 +237,8 @@ uint16_t ELF::convertTripleArchTypeToEMachine(Triple::ArchType ArchType) {
   case Triple::mips64:
   case Triple::mips64el:
     return EM_MIPS;
+  case Triple::i8086:
+    return EM_8086;
   case Triple::msp430:
     return EM_MSP430;
   case Triple::ppc:
@@ -444,6 +447,8 @@ StringRef ELF::convertEMachineToArchName(uint16_t EMachine) {
     return "cr";
   case EM_F2MC16:
     return "f2mc16";
+  case EM_8086:
+    return "i8086";
   case EM_MSP430:
     return "msp430";
   case EM_BLACKFIN:
