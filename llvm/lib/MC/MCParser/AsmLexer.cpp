@@ -477,6 +477,8 @@ AsmToken AsmLexer::LexDigit() {
                (*FirstNonDecimal == 'd' || *FirstNonDecimal == 'D')) {
       Radix = 10;
     } else if (FirstNonBinary && FirstNonBinary + 1 == CurPtr &&
+               // Reserve single-digit backward references (0b and 1b).
+               !(LexNasmIntegers && FirstNonBinary == TokStart + 1) &&
                DefaultRadix < 12 &&
                (*FirstNonBinary == 'b' || *FirstNonBinary == 'B')) {
       Radix = 2;

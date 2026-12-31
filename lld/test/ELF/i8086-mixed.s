@@ -9,6 +9,10 @@
 ; RUN: ld.lld -m elf_i8086 -e say --defsym=message=0x456 %t/say.o -o %t/nasm.com
 ; RUN: %python -c "assert open(r'%t/nasm.com','rb').read() == bytes.fromhex('ba5604b409cd21c3')"
 
+; RUN: ld.lld -r %t/main.o %t/say.o -o %t/partial.o
+; RUN: ld.lld %t/partial.o -o %t/relinked.com
+; RUN: cmp %t/first.com %t/relinked.com
+
 ;--- main.s
 .globl _start, message
 _start:

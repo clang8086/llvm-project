@@ -18,4 +18,4 @@
 # CHECK: salc
 # CHECK: aam
 # CHECK: rep movsw
-# CHECK: jne -2
+# CHECK: jne disp -2

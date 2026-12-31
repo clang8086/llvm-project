@@ -17,11 +17,11 @@ using namespace llvm;
 using namespace llvm::I8086;
 
 namespace {
-// Tiny-model offsets share a single address space. Store addends in place.
+// Keep full addends even when the relocated field is only a single byte.
 class Writer final : public MCELFObjectTargetWriter {
 public:
   Writer()
-      : MCELFObjectTargetWriter(false, ELF::ELFOSABI_NONE, ELF::EM_8086, false) {
+      : MCELFObjectTargetWriter(false, ELF::ELFOSABI_NONE, ELF::EM_8086, true) {
   }
   unsigned getRelocType(const MCFixup &Fixup, const MCValue &,
                         bool PC) const override {
@@ -64,6 +64,10 @@ public:
     unsigned N = getFixupKindInfo(Fixup.getKind()).TargetSize / 8;
     if (Resolved && Fixup.isPCRel() && N == 1 && !isInt<8>(Value))
       getContext().reportError(Fixup.getLoc(), "short branch out of range");
+    if (Resolved && !Fixup.isPCRel() && (N == 1 || N == 2) &&
+        !isIntN(N * 8, Value) && !isUIntN(N * 8, Value))
+      getContext().reportError(Fixup.getLoc(), "value out of range for " +
+                                                   Twine(N * 8) + "-bit field");
     for (unsigned J = 0; J < N; ++J)
       Data[J] |= Value >> (8 * J);
   }

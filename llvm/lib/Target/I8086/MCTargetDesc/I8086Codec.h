@@ -63,6 +63,9 @@ ArrayRef<Form> forms();
 #define GET_Forms_DECL
 #include "I8086GenForms.inc"
 
+/// Return the register bank index, -1 for a symbol or -2 for a later CPU
+/// register.
+int registerCode(StringRef Text);
 inline constexpr StringLiteral Registers[] = {
     "al", "cl", "dl", "bl", "ah", "ch", "dh", "bh", "ax", "cx",
     "dx", "bx", "sp", "bp", "si", "di", "es", "cs", "ss", "ds"};

@@ -7,12 +7,27 @@
 //===----------------------------------------------------------------------===//
 
 #include "I8086Codec.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace llvm::I8086 {
 #define GET_Forms_IMPL
 #include "I8086GenForms.inc"
+// Do not reinterpret a newer CPU register as an unresolved symbol.
+int registerCode(StringRef Text) {
+  if (StringSwitch<bool>(Text.lower())
+          .Cases({"fs", "gs", "spl", "bpl", "sil", "dil"}, true)
+          .Cases({"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"}, true)
+          .Cases({"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"}, true)
+          .Default(false))
+    return -2;
+  for (unsigned J = 0; J < std::size(Registers); ++J)
+    if (Text.equals_insensitive(Registers[J]))
+      return J;
+  return -1;
+}
+
 ArrayRef<Form> forms() { return Forms; }
 StringRef Form::name() const { return getFormStr(Name); }
 static bool isRM(Kind K) {
@@ -113,6 +128,14 @@ void print(const MCInst &MI, raw_ostream &OS, const MCAsmInfo &MAI) {
       return;
     case Rel8:
     case Rel16:
+      if (val(ForceShort))
+        OS << "short ";
+      else if (F.ID == JMP)
+        OS << "near ";
+      if (MI.getOperand(Imm).isImm())
+        OS << "disp ";
+      num(Imm);
+      return;
     case I8:
     case I16:
     case Signed8:

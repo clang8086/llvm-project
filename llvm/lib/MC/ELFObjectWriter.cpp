@@ -1377,6 +1377,13 @@ void ELFObjectWriter::recordRelocation(const MCFragment &F,
   if (SymA)
     SymA->setUsedInReloc();
 
+  // A folded section offset is part of the signed ELF32 RELA addend too.
+  if (TargetObjectWriter->getEMachine() == ELF::EM_8086 &&
+      !isInt<32>(Addend)) {
+    Ctx.reportError(Fixup.getLoc(), "i8086 relocation addend out of range");
+    return;
+  }
+
   FixedValue = usesRela(TO, Section) ? 0 : Addend;
   Relocations[&Section].emplace_back(FixupOffset, SymA, Type, Addend);
 }

@@ -31,6 +31,16 @@ using namespace llvm;
 namespace {
 class I8086MCAsmInfo final : public MCAsmInfoELF {
 public:
+  bool isValidUnquotedName(StringRef Name) const override {
+    if (I8086::registerCode(Name) != -1 || Name == "$" ||
+        (!Name.empty() && isDigit(Name.front())))
+      return false;
+    for (StringRef Word : {"short", "near", "far", "byte", "word", "disp"})
+      if (Name.equals_insensitive(Word))
+        return false;
+    return MCAsmInfoELF::isValidUnquotedName(Name);
+  }
+
   explicit I8086MCAsmInfo(const MCTargetOptions &Options)
       : MCAsmInfoELF(Options) {
     CodePointerSize = 2;

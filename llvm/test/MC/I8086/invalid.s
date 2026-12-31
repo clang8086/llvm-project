@@ -44,7 +44,7 @@ rep nop
 ; CHECK: error: invalid repeat
 aad 9
 ; CHECK: error: invalid operand
-jmp short 128
+jmp short disp 128
 ; CHECK: error: invalid operand
 mov ax, [bx+si*2]
 ; CHECK: error:

@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "InputFiles.h"
 #include "OutputSections.h"
 #include "SymbolTable.h"
 #include "Symbols.h"
@@ -88,6 +89,60 @@ public:
       break;
     default:
       llvm_unreachable("unexpected i8086 relocation");
+    }
+  }
+
+  // A partial link may combine NASM REL and native RELA inputs for the
+  // same output section. Expand implicit addends before LLD combines them
+  // so section-symbol adjustments cannot overflow the original field.
+  void initTargetSpecificSections() override {
+    if (!ctx.arg.relocatable)
+      return;
+    using namespace llvm::object;
+    for (InputSectionBase *sec : ctx.inputSections) {
+      if (sec->type != SHT_REL || !sec->isLive())
+        continue;
+      auto *dest = cast<InputSection>(sec)->getRelocatedSection();
+      auto bytes = dest->contentMaybeDecompress();
+      auto rels = sec->getDataAs<ELF32LE::Rel>();
+      auto *out = makeThreadLocalN<ELF32LE::Rela>(rels.size());
+      for (auto [i, rel] : enumerate(rels)) {
+        unsigned type = rel.getType(false);
+        unsigned width;
+        switch (type) {
+        case R_8086_NONE:
+          width = 0;
+          break;
+        case R_8086_8:
+        case R_8086_PC8:
+          width = 1;
+          break;
+        case R_8086_16:
+        case R_8086_PC16:
+          width = 2;
+          break;
+        case R_8086_32:
+        case R_8086_PC32:
+          width = 4;
+          break;
+        default:
+          ErrAlways(ctx) << sec << ": unsupported i8086 relocation " << type;
+          return;
+        }
+        if (uint64_t(rel.r_offset) + width > bytes.size()) {
+          ErrAlways(ctx) << sec << ": relocation outside section";
+          return;
+        }
+        out[i].r_offset = rel.r_offset;
+        out[i].r_info = rel.r_info;
+        out[i].r_addend =
+            width ? getImplicitAddend(bytes.data() + rel.r_offset, type) : 0;
+      }
+      sec->type = SHT_RELA;
+      sec->name = ctx.saver.save(".rela" + dest->name);
+      sec->entsize = sizeof(*out);
+      sec->size = rels.size() * sizeof(*out);
+      sec->content_ = reinterpret_cast<const uint8_t *>(out);
     }
   }
 

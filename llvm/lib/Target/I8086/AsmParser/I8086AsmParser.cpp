@@ -28,6 +28,7 @@ static_assert(std::size(RegIDs) == std::size(Registers));
 struct Operand {
   enum { Empty, Reg, Memory, Number, Pointer } Type = Empty;
   enum { Default, Near, Far, Short } Distance = Default;
+  bool RawDisp = false;
   unsigned Width = 0, Code = 0;
   MCOperand Value = MCOperand::createImm(0), Segment = Value;
   bool is(int V) const { return Value.isImm() && Value.getImm() == V; }
@@ -39,6 +40,8 @@ bool fits(const MCOperand &V, unsigned Width) {
 
 bool match(Kind K, const Operand &O, Encoding &E) {
   unsigned R = O.Code;
+  if (O.RawDisp && K != Rel8 && K != Rel16)
+    return false;
   if (O.Distance == Operand::Short && K != Rel8)
     return false;
   if (O.Distance == Operand::Near && K != Rel16 && K != RM16)
@@ -179,20 +182,6 @@ StringRef canonical(StringRef Name) {
       .Default(Name);
 }
 
-// Do not reinterpret a newer CPU register as an unresolved symbol.
-int reg(StringRef Text) {
-  if (StringSwitch<bool>(Text.lower())
-          .Cases({"fs", "gs", "spl", "bpl", "sil", "dil"}, true)
-          .Cases({"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"}, true)
-          .Cases({"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"}, true)
-          .Default(false))
-    return -2;
-  for (unsigned J = 0; J < std::size(Registers); ++J)
-    if (Text.equals_insensitive(Registers[J]))
-      return J;
-  return -1;
-}
-
 class I8086AsmParser final : public MCTargetAsmParser {
   MCInst Pending;
   SMLoc loc() { return getTok().getLoc(); }
@@ -217,7 +206,7 @@ class I8086AsmParser final : public MCTargetAsmParser {
       bool Minus = parseOptionalToken(AsmToken::Minus);
       if (!Minus && !parseOptionalToken(AsmToken::Plus) && !First)
         return Error(loc(), "expected '+' or '-'");
-      int R = reg(token());
+      int R = registerCode(token());
       if (R == -2)
         return Error(loc(), "invalid 8086 register");
       if (R >= 16 && First && !Minus && !E.SegmentPrefix) {
@@ -273,11 +262,13 @@ class I8086AsmParser final : public MCTargetAsmParser {
       O.Distance = Operand::Near;
     else if (take("short"))
       O.Distance = Operand::Short;
-    if (take("byte"))
+    if (take("disp"))
+      O.RawDisp = true;
+    else if (take("byte"))
       O.Width = 8;
     else if (take("word"))
       O.Width = 16;
-    int R = reg(token());
+    int R = registerCode(token());
     if (R == -2)
       return Error(loc(), "invalid 8086 register");
     if (R >= 0) {
@@ -322,7 +313,7 @@ public:
   }
   ParseStatus tryParseRegister(MCRegister &Reg, SMLoc &Start,
                                SMLoc &End) override {
-    int Code = reg(token());
+    int Code = registerCode(token());
     if (Code < 0)
       return ParseStatus::NoMatch;
     Reg = RegIDs[Code];
@@ -342,7 +333,7 @@ public:
     Encoding Initial;
     std::string Lower = Name.lower();
     while (true) {
-      int R = reg(Lower);
+      int R = registerCode(Lower);
       unsigned P = StringSwitch<unsigned>(Lower)
                        .Case("lock", 0xf0)
                        .Cases({"repne", "repnz"}, 0xf2)
@@ -360,11 +351,12 @@ public:
       Lex();
     }
     StringRef N = canonical(Lower);
-    bool Known = false, Operands = false;
+    bool Known = false, Operands = false, HasRelative = false;
     for (auto &F : forms())
       if (F.name() == N) {
         Known = true;
         Operands |= F.A != None;
+        HasRelative |= F.relative();
       }
     if (!Known)
       return Error(Loc, "invalid instruction mnemonic");
@@ -379,12 +371,23 @@ public:
     }
     if (parseEOL())
       return true;
-    if (N == "int" && A.Type == Operand::Number &&
+    if (N == "int" && !A.RawDisp && A.Type == Operand::Number &&
         A.Distance == Operand::Default && A.Width != 16 && A.is(3) &&
         B.Type == Operand::Empty) {
       N = "int3";
       A = Operand();
     }
+    // A numeric destination is an offset in the linked segment. Keep it
+    // relocatable until the linker knows the address of the next IP.
+    if (A.Type == Operand::Number && HasRelative && !A.RawDisp &&
+        A.Value.isImm()) {
+      if (!fits(A.Value, 16))
+        return Error(Loc, "branch destination out of range");
+      A.Value = MCOperand::createExpr(
+          MCConstantExpr::create(A.Value.getImm(), getContext()));
+    }
+    if (A.RawDisp && (A.Type != Operand::Number || !A.Value.isImm()))
+      return Error(Loc, "expected constant displacement");
     bool Mem = A.Type == Operand::Memory || B.Type == Operand::Memory;
     bool Compare = N.starts_with("cmps") || N.starts_with("scas");
     bool String = Compare || N.starts_with("movs") || N.starts_with("lods") ||
