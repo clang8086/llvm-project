@@ -11,6 +11,7 @@
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCELFObjectWriter.h"
 #include "llvm/MC/MCObjectWriter.h"
+#include "llvm/MC/MCValue.h"
 #include "llvm/MC/TargetRegistry.h"
 
 using namespace llvm;
@@ -60,8 +61,18 @@ public:
   void applyFixup(const MCFragment &F, const MCFixup &Fixup,
                   const MCValue &Target, uint8_t *Data, uint64_t Value,
                   bool Resolved) override {
-    maybeAddReloc(F, Fixup, Target, Value, Resolved);
     unsigned N = getFixupKindInfo(Fixup.getKind()).TargetSize / 8;
+    if (Fixup.isPCRel() && Target.isAbsolute()) {
+      // The emitter subtracted the field width for ELF's PC-relative bias.
+      // Check the original destination, not the displacement (IP can wrap).
+      uint64_t Dest = uint64_t(Target.getConstant()) + N;
+      if (!isInt<16>(Dest) && !isUInt<16>(Dest)) {
+        getContext().reportError(Fixup.getLoc(),
+                                 "branch destination out of range");
+        return;
+      }
+    }
+    maybeAddReloc(F, Fixup, Target, Value, Resolved);
     if (Resolved && Fixup.isPCRel() && N == 1 && !isInt<8>(Value))
       getContext().reportError(Fixup.getLoc(), "short branch out of range");
     if (Resolved && !Fixup.isPCRel() && (N == 1 || N == 2) &&
