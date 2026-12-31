@@ -267,6 +267,11 @@ static bool isCompatible(Ctx &ctx, InputFile *file) {
   if (!file->isElf() && !isa<BitcodeFile>(file))
     return true;
 
+  // Only accept NASM's ELF32 objects in the 8086 direction.
+  if (ctx.arg.emachine == EM_8086 && file->kind() == InputFile::ObjKind &&
+      file->ekind == ELF32LEKind && file->emachine == EM_386)
+    return true;
+
   if (file->ekind == ctx.arg.ekind && file->emachine == ctx.arg.emachine) {
     if (ctx.arg.emachine != EM_MIPS)
       return true;

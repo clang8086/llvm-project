@@ -356,6 +356,8 @@ template <class ELFT> void Writer<ELFT>::run() {
       writeSections();
     } else {
       writeSectionsBinary();
+      if (ctx.arg.emachine == EM_8086)
+        writeComEntry(ctx);
     }
 
     // Backfill .note.gnu.build-id section content. This is done at last
@@ -2545,6 +2547,14 @@ template <class ELFT> void Writer<ELFT>::assignFileOffsetsBinary() {
       sec->offset = sec->getLMA();
       minAddr = std::min(minAddr, sec->offset);
     }
+
+  // Keep the entry jump and any leading alignment padding in the file.
+  if (ctx.arg.emachine == EM_8086) {
+    checkComLayout(ctx);
+    if (errCount(ctx))
+      return;
+    minAddr = comBase;
+  }
 
   // Sections are laid out at LMA minus minAddr.
   fileSize = 0;

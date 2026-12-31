@@ -90,6 +90,7 @@ llvm_config.feature_config(
                 "ARM": "arm",
                 "AVR": "avr",
                 "Hexagon": "hexagon",
+                "I8086": "i8086",
                 "LoongArch": "loongarch",
                 "Mips": "mips",
                 "MSP430": "msp430",

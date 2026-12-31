@@ -170,6 +170,7 @@ static std::tuple<ELFKind, uint16_t, uint8_t> parseEmulation(Ctx &ctx,
           .Case("elf64ppc", {ELF64BEKind, EM_PPC64})
           .Case("elf64lppc", {ELF64LEKind, EM_PPC64})
           .Cases({"elf_amd64", "elf_x86_64"}, {ELF64LEKind, EM_X86_64})
+          .Cases({"elf_i8086", "i8086"}, {ELF32LEKind, EM_8086})
           .Case("elf_i386", {ELF32LEKind, EM_386})
           .Case("elf_iamcu", {ELF32LEKind, EM_IAMCU})
           .Case("elf64_sparc", {ELF64BEKind, EM_SPARCV9})
@@ -2030,6 +2031,20 @@ static void setConfigs(Ctx &ctx, opt::InputArgList &args) {
   ctx.arg.endianness = ctx.arg.isLE ? endianness::little : endianness::big;
   ctx.arg.isMips64EL = (k == ELF64LEKind && m == EM_MIPS);
   ctx.arg.isPic = ctx.arg.pie || ctx.arg.shared;
+  if (m == EM_8086) {
+    if (k != ELF32LEKind)
+      ErrAlways(ctx) << "i8086 requires little-endian ELF32 objects";
+    if (ctx.arg.isPic)
+      ErrAlways(ctx) << "DOS COM output requires static, non-PIE code";
+    if (!ctx.arg.relocatable) {
+      if (ctx.script->hasSectionsCommand || !ctx.arg.sectionStartMap.empty() ||
+          args.hasArg(OPT_image_base))
+        ErrAlways(ctx) << "DOS COM output uses a fixed layout at 0x100";
+      ctx.arg.oFormatBinary = true;
+      if (ctx.arg.outputFile.empty())
+        ctx.arg.outputFile = "a.com";
+    }
+  }
   ctx.arg.picThunk = args.hasArg(OPT_pic_veneer, ctx.arg.isPic);
   ctx.arg.wordsize = ctx.arg.is64 ? 8 : 4;
 
@@ -2351,6 +2366,16 @@ void LinkerDriver::createFiles(opt::InputArgList &args) {
 void LinkerDriver::inferMachineType() {
   if (ctx.arg.ekind != ELFNoneKind)
     return;
+
+  // NASM emits EM_386 even for BITS 16. Prefer an explicit 8086 object
+  // regardless of its position, leaving pure i386 links unchanged.
+  for (auto &f : files)
+    if (!f->lazy && f->kind() == InputFile::ObjKind && f->emachine == EM_8086) {
+      ctx.arg.ekind = f->ekind;
+      ctx.arg.emachine = EM_8086;
+      ctx.arg.osabi = f->osabi;
+      return;
+    }
 
   bool inferred = false;
   for (auto &f : files) {

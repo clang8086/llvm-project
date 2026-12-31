@@ -52,6 +52,8 @@ const ELFSyncStream &elf::operator<<(const ELFSyncStream &s, RelType type) {
 
 void elf::setTarget(Ctx &ctx) {
   switch (ctx.arg.emachine) {
+  case EM_8086:
+    return setI8086TargetInfo(ctx);
   case EM_386:
   case EM_IAMCU:
     return setX86TargetInfo(ctx);

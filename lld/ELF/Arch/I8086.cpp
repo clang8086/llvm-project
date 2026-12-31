@@ -1,0 +1,153 @@
+//===- I8086.cpp - DOS tiny-model linking --------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "OutputSections.h"
+#include "SymbolTable.h"
+#include "Symbols.h"
+#include "Target.h"
+#include "llvm/Support/Endian.h"
+
+using namespace llvm;
+using namespace llvm::ELF;
+using namespace llvm::support::endian;
+using namespace lld;
+using namespace lld::elf;
+
+namespace {
+class I8086 final : public TargetInfo {
+public:
+  explicit I8086(Ctx &ctx) : TargetInfo(ctx) {
+    defaultImageBase = comBase;
+    defaultCommonPageSize = defaultMaxPageSize = 1;
+    trapInstr = {0xcc, 0xcc, 0xcc, 0xcc};
+  }
+
+  RelExpr getRelExpr(RelType type, const Symbol &s,
+                     const uint8_t *loc) const override {
+    switch (type) {
+    case R_8086_NONE:
+      return R_NONE;
+    case R_8086_8:
+    case R_8086_16:
+    case R_8086_32:
+      return R_ABS;
+    case R_8086_PC8:
+    case R_8086_PC16:
+    case R_8086_PC32:
+      return R_PC;
+    default:
+      Err(ctx) << getErrorLoc(ctx, loc) << "unsupported i8086 relocation "
+               << type.v << " against " << &s;
+      return R_NONE;
+    }
+  }
+
+  int64_t getImplicitAddend(const uint8_t *buf, RelType type) const override {
+    switch (type) {
+    case R_8086_8:
+    case R_8086_PC8:
+      return SignExtend64<8>(*buf);
+    case R_8086_16:
+    case R_8086_PC16:
+      return SignExtend64<16>(read16le(buf));
+    case R_8086_32:
+    case R_8086_PC32:
+      return SignExtend64<32>(read32le(buf));
+    default:
+      return 0;
+    }
+  }
+
+  void relocate(uint8_t *loc, const Relocation &rel,
+                uint64_t val) const override {
+    switch (rel.type) {
+    case R_8086_8:
+      checkIntUInt(ctx, loc, val, 8, rel);
+      *loc = val;
+      break;
+    case R_8086_PC8:
+      checkInt(ctx, loc, val, 8, rel);
+      *loc = val;
+      break;
+    case R_8086_16:
+      checkIntUInt(ctx, loc, val, 16, rel);
+      write16le(loc, val);
+      break;
+    case R_8086_PC16:
+      // IP wraps at 16 bits, so a near call can reach the entire segment.
+      write16le(loc, val);
+      break;
+    case R_8086_32:
+    case R_8086_PC32:
+      write32le(loc, val);
+      break;
+    default:
+      llvm_unreachable("unexpected i8086 relocation");
+    }
+  }
+
+  bool relaxOnce(int pass) const override;
+};
+} // namespace
+
+void elf::setI8086TargetInfo(Ctx &ctx) { ctx.target.reset(new I8086(ctx)); }
+
+// The entry must name a byte of loaded code. Use the same symbol for layout
+// and emission so alignment changes cannot leave a stale displacement.
+static Defined *entrySymbol(Ctx &ctx) {
+  return dyn_cast_or_null<Defined>(ctx.symtab->find(ctx.arg.entry));
+}
+
+bool I8086::relaxOnce(int) const {
+  Defined *entry = entrySymbol(ctx);
+  if (!entry || ctx.comJumpSize == 3)
+    return false;
+  uint64_t addr = entry->getVA(ctx);
+  if (addr == comBase || (ctx.comJumpSize == 2 && addr <= comBase + 2 + 127))
+    return false;
+  // Try the short jump first. Reserving it can move the destination across
+  // an alignment boundary, so check the updated address on the next pass.
+  ctx.comJumpSize = ctx.comJumpSize ? 3 : 2;
+  return true;
+}
+
+void elf::checkComLayout(Ctx &ctx) {
+  for (OutputSection *sec : ctx.outputSections) {
+    if (!(sec->flags & SHF_ALLOC) || !sec->size)
+      continue;
+    if (sec->addr < comBase + ctx.comJumpSize || sec->addr >= 0x10000 ||
+        sec->size > 0x10000 - sec->addr)
+      ErrAlways(ctx) << "section " << sec->name
+                     << " does not fit in the DOS COM segment";
+    if (sec->flags & SHF_TLS)
+      ErrAlways(ctx) << "DOS COM does not support TLS";
+  }
+  Defined *entry = entrySymbol(ctx);
+  if (!entry) {
+    ErrAlways(ctx) << "cannot find DOS COM entry symbol " << ctx.arg.entry;
+    return;
+  }
+  OutputSection *sec = entry->getOutputSection();
+  if (!sec || !(sec->flags & SHF_EXECINSTR) || !(sec->flags & SHF_ALLOC) ||
+      sec->type == SHT_NOBITS || entry->getVA(ctx) - sec->addr >= sec->size)
+    ErrAlways(ctx) << "DOS COM entry " << ctx.arg.entry
+                   << " must point into executable code";
+}
+
+void elf::writeComEntry(Ctx &ctx) {
+  if (!ctx.comJumpSize)
+    return;
+  uint64_t disp = entrySymbol(ctx)->getVA(ctx) - comBase - ctx.comJumpSize;
+  if (ctx.comJumpSize == 2) {
+    ctx.bufferStart[0] = 0xeb;
+    ctx.bufferStart[1] = disp;
+  } else {
+    ctx.bufferStart[0] = 0xe9;
+    write16le(ctx.bufferStart + 1, disp);
+  }
+}
