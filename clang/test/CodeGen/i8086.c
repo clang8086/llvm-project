@@ -96,3 +96,59 @@ void aligned_buffer(unsigned n) {
   _Alignas(16) char buffer[16];
   consume(buffer, n);
 }
+
+// CHECK-LABEL: clobber_di:
+// CHECK: mov di, sp
+// CHECK: push di
+// CHECK: mov di, 0
+// CHECK: pop di
+// CHECK: [di
+unsigned clobber_di(void) {
+  _Alignas(16) volatile char buffer[16];
+  buffer[0] = 45;
+  __asm__ volatile("mov di, 0" ::: "di", "memory");
+  return buffer[0];
+}
+
+struct empty {};
+
+// IR-LABEL: define{{.*}} i16 @after_empty(
+// IR: getelementptr inbounds i8, ptr {{.*}}, i16 2
+// IR: getelementptr inbounds i8, ptr {{.*}}, i16 2
+unsigned after_empty(unsigned n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  (void)va_arg(ap, struct empty);
+  unsigned v = va_arg(ap, unsigned);
+  va_end(ap);
+  return v;
+}
+
+// CHECK-LABEL: clobber_bases:
+// CHECK: push bp
+// CHECK: push di
+// CHECK: je [[RESTORE:.LBB[0-9_]+]]
+// CHECK: pop di
+// CHECK-NEXT: pop bp
+// CHECK: [[RESTORE]]:
+// CHECK: pop di
+// CHECK-NEXT: pop bp
+unsigned clobber_bases(unsigned n) {
+  _Alignas(16) volatile char x[16];
+  x[0] = 42;
+  __asm__ goto("mov bp, 0\nmov di, 0\ntest %0, %0\njz %l[zero]"
+               :: "r"(n) : "bp", "di", "cc", "memory" : zero);
+  return x[0] + 1;
+zero:
+  return x[0];
+}
+
+// CHECK-LABEL: clobber_bp:
+// CHECK: push bp
+// CHECK: mov bp, 0
+// CHECK: pop bp
+// CHECK: [bp+
+unsigned clobber_bp(unsigned n) {
+  __asm__ volatile("mov bp, 0" ::: "bp", "memory");
+  return n;
+}

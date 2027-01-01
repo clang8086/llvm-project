@@ -29,7 +29,9 @@ const MCPhysReg *
 I8086RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
   // BP is handled by the prologue. Reserved segment registers aren't allocated.
   static const MCPhysReg Saved[] = {I8086::SI, I8086::DI, 0};
-  return Saved;
+  // The realigned prologue saves DI separately, like BP.
+  static const MCPhysReg RealignedSaved[] = {I8086::SI, 0};
+  return MF && hasStackRealignment(*MF) ? RealignedSaved : Saved;
 }
 
 const uint32_t *
@@ -260,6 +262,64 @@ MachineBasicBlock::iterator I8086FrameLowering::eliminateCallFramePseudoInstr(
         .addImm(Size);
   }
   return MBB.erase(I);
+}
+
+void I8086FrameLowering::processFunctionBeforeFrameIndicesReplaced(
+    MachineFunction &MF, RegScavenger *RS) const {
+  const auto &TRI = *MF.getSubtarget().getRegisterInfo();
+  const auto &TII = *MF.getSubtarget().getInstrInfo();
+  for (auto &MBB : MF)
+    for (auto &MI : MBB) {
+      if (!MI.isInlineAsm())
+        continue;
+      bool SaveBP = hasFP(MF) && MI.modifiesRegister(I8086::BP, &TRI);
+      bool SaveDI = TRI.hasStackRealignment(MF) &&
+                    MI.modifiesRegister(I8086::DI, &TRI);
+      if (!SaveBP && !SaveDI)
+        continue;
+
+      // Neither frame base can be trusted after the asm. Keep both saves
+      // on the stack, independently of the caller's saved registers.
+      DebugLoc DL = MI.getDebugLoc();
+      if (SaveBP)
+        BuildMI(MBB, MI, DL, TII.get(I8086::PUSH)).addReg(I8086::BP);
+      if (SaveDI)
+        BuildMI(MBB, MI, DL, TII.get(I8086::PUSH)).addReg(I8086::DI);
+      auto Restore = [&](MachineBasicBlock &BB, MachineBasicBlock::iterator I) {
+        if (SaveDI)
+          BuildMI(BB, I, DL, TII.get(I8086::POP), I8086::DI);
+        if (SaveBP)
+          BuildMI(BB, I, DL, TII.get(I8086::POP), I8086::BP);
+      };
+      if (MI.getOpcode() != TargetOpcode::INLINEASM_BR) {
+        Restore(MBB, std::next(MI.getIterator()));
+        continue;
+      }
+
+      // Each asm goto edge needs its own restore, including fallthrough.
+      // Other predecessors of the destination must bypass these pops.
+      SmallVector<MachineBasicBlock *> Targets(MBB.successors());
+      for (auto *Target : Targets) {
+        auto *Edge = MF.CreateMachineBasicBlock();
+        if (MBB.isLayoutSuccessor(Target))
+          MF.insert(std::next(MBB.getIterator()), Edge);
+        else
+          MF.push_back(Edge);
+        Edge->setIsInlineAsmBrIndirectTarget();
+        Edge->setLabelMustBeEmitted();
+        for (auto LiveIn : Target->liveins())
+          Edge->addLiveIn(LiveIn);
+        // INLINEASM_BR is not a terminator. Rewrite its label operands
+        // separately from the ordinary branches and successor list.
+        for (auto &MO : MI.operands())
+          if (MO.isMBB() && MO.getMBB() == Target)
+            MO.setMBB(Edge);
+        MBB.ReplaceUsesOfBlockWith(Target, Edge);
+        Edge->addSuccessor(Target);
+        Restore(*Edge, Edge->end());
+        BuildMI(Edge, DL, TII.get(I8086::JMP)).addMBB(Target);
+      }
+    }
 }
 
 void I8086FrameLowering::emitPrologue(MachineFunction &MF,

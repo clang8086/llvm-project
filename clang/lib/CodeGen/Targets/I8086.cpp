@@ -21,8 +21,12 @@ public:
 
   RValue EmitVAArg(CodeGenFunction &CGF, Address VAListAddr, QualType Ty,
                    AggValueSlot Slot) const override {
+    // Even an empty GNU struct occupies one word (CCPassByVal<2, 2>).
+    auto Info = getContext().getTypeInfoInChars(Ty);
+    if (Info.Width.isZero())
+      Info.Width = CharUnits::fromQuantity(2);
     return emitVoidPtrVAArg(CGF, VAListAddr, Ty, /*IsIndirect=*/false,
-                            getContext().getTypeInfoInChars(Ty),
+                            Info,
                             CharUnits::fromQuantity(2),
                             /*AllowHigherAlign=*/false, Slot);
   }
