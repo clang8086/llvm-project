@@ -17,8 +17,12 @@ __attribute__((weak)) void *memcpy(void *dst, const void *src, size_t n) {
 __attribute__((weak)) void *memmove(void *dst, const void *src, size_t n) {
   unsigned char *d = dst;
   const unsigned char *s = src;
-  if ((uintptr_t)d < (uintptr_t)s)
-    return memcpy(dst, src, n);
+  // An overridden memcpy need not handle overlapping ranges.
+  if ((uintptr_t)d < (uintptr_t)s) {
+    for (size_t i = 0; i < n; ++i)
+      d[i] = s[i];
+    return dst;
+  }
   while (n) {
     --n;
     d[n] = s[n];

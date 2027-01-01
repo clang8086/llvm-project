@@ -65,7 +65,7 @@ public:
   bool validateAsmConstraint(const char *&, ConstraintInfo &) const override {
     return false;
   }
-  std::string_view getClobbers() const override { return ""; }
+  std::string_view getClobbers() const override { return "~{flags},~{cf}"; }
   BuiltinVaListKind getBuiltinVaListKind() const override {
     return CharPtrBuiltinVaList;
   }

@@ -54,6 +54,8 @@ I8086TargetLowering::I8086TargetLowering(const TargetMachine &TM,
     for (unsigned Opc : {ISD::MUL, ISD::MULHU, ISD::MULHS, ISD::SDIV, ISD::UDIV,
                          ISD::SREM, ISD::UREM})
       setOperationAction(Opc, VT, Expand);
+  setOperationAction(ISD::SDIVREM, MVT::i8, Custom);
+  setOperationAction(ISD::SDIVREM, MVT::i16, Custom);
   for (unsigned Ext : {ISD::EXTLOAD, ISD::ZEXTLOAD, ISD::SEXTLOAD}) {
     setLoadExtAction(Ext, MVT::i16, MVT::i8, Expand);
     setLoadExtAction(Ext, MVT::i16, MVT::i1, Promote);
@@ -187,6 +189,10 @@ I8086TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   auto Next = std::next(MBB->getIterator());
   MF.insert(Next, FalseBB);
   MF.insert(Next, JoinBB);
+  // The select can split a call sequence between argument pushes.
+  unsigned CallFrameSize = TII.getCallFrameSizeAt(MI);
+  FalseBB->setCallFrameSize(CallFrameSize);
+  JoinBB->setCallFrameSize(CallFrameSize);
   JoinBB->splice(JoinBB->begin(), MBB, std::next(MI.getIterator()), MBB->end());
   JoinBB->transferSuccessorsAndUpdatePHIs(MBB);
   MBB->addSuccessor(FalseBB);
@@ -224,6 +230,31 @@ SDValue I8086TargetLowering::LowerOperation(SDValue Op,
         MVT::i16, SDLoc(Op), DAG.getEntryNode(),
         DAG.getFrameIndex(FI, MVT::i16),
         MachinePointerInfo::getFixedStack(DAG.getMachineFunction(), FI));
+  }
+  if (Op.getOpcode() == ISD::SDIVREM) {
+    SDLoc DL(Op);
+    SDValue LHS = Op.getOperand(0), RHS = Op.getOperand(1);
+    SDVTList Words = DAG.getVTList(MVT::i16, MVT::i16);
+    // Original 8086 IDIV faults on the most negative quotient. Widen
+    // byte divisions so all defined results fit in a word.
+    if (Op.getValueType() == MVT::i8) {
+      SDValue Div = DAG.getNode(I8086ISD::SDIVREM, DL, Words,
+                                DAG.getSExtOrTrunc(LHS, DL, MVT::i16),
+                                DAG.getSExtOrTrunc(RHS, DL, MVT::i16));
+      return DAG.getMergeValues(
+          {DAG.getNode(ISD::TRUNCATE, DL, MVT::i8, Div),
+           DAG.getNode(ISD::TRUNCATE, DL, MVT::i8, Div.getValue(1))}, DL);
+    }
+    // The only defined word case is -32768 / 1. Substitute a safe
+    // dividend for division by one and return the original quotient.
+    if (isa<ConstantSDNode>(RHS) && !isOneConstant(RHS))
+      return DAG.getNode(I8086ISD::SDIVREM, DL, Words, LHS, RHS);
+    SDValue One = DAG.getConstant(1, DL, MVT::i16);
+    SDValue Safe = DAG.getSelectCC(DL, RHS, One, DAG.getConstant(0, DL, MVT::i16),
+                                   LHS, ISD::SETEQ);
+    SDValue Div = DAG.getNode(I8086ISD::SDIVREM, DL, Words, Safe, RHS);
+    SDValue Quot = DAG.getSelectCC(DL, RHS, One, LHS, Div, ISD::SETEQ);
+    return DAG.getMergeValues({Quot, Div.getValue(1)}, DL);
   }
   if (Op.getOpcode() == ISD::VASTART) {
     const auto *Info =

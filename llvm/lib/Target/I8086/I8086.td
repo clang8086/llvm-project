@@ -53,6 +53,11 @@ def CS : Reg<"cs", 1>;
 def SS : Reg<"ss", 2>;
 def DS : Reg<"ds", 3>;
 
+// Allow inline asm to name both parts of the condition code state.
+def CCR : RegisterClass<"I8086", [i16], 16, (add FLAGS, CF)> {
+  let isAllocatable = 0;
+  let CopyCost = -1;
+}
 def SR : RegisterClass<"I8086", [i16], 16, (add ES, CS, SS, DS)>;
 def GR8 : RegisterClass<"I8086", [i8], 8,
                         (add AL, DL, BL, CL, AH, DH, BH, CH)>;

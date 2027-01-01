@@ -1,3 +1,7 @@
+// RUN: not %clang -target i8086-unknown-none -fPIC -c -### %s 2>&1 | FileCheck %s --check-prefix=PIC
+// RUN: not %clang -target i8086-unknown-none -fstack-protector -c -### %s 2>&1 | FileCheck %s --check-prefix=SSP
+// PIC: unsupported option '-fPIC' for target 'i8086-unknown-none'
+// SSP: unsupported option '-fstack-protector' for target 'i8086-unknown-none'
 // RUN: %clang -target i8086-unknown-none -ffreestanding -nostdlib -### %s -o test.com 2>&1 | FileCheck %s
 // RUN: %clang -target i8086-unknown-none -ffreestanding -### %s -o test.com 2>&1 | FileCheck %s --check-prefix=DEFAULT
 // RUN: %clang -target i8086-unknown-none -nodefaultlibs -### %s -o test.com 2>&1 | FileCheck %s --check-prefix=NO-RT

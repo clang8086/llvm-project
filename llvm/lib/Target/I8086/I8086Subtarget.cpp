@@ -291,30 +291,35 @@ void I8086FrameLowering::processFunctionBeforeFrameIndicesReplaced(
         if (SaveBP)
           BuildMI(BB, I, DL, TII.get(I8086::POP), I8086::BP);
       };
-      if (MI.getOpcode() != TargetOpcode::INLINEASM_BR) {
-        Restore(MBB, std::next(MI.getIterator()));
+      // INLINEASM_BR can have spills before the next terminator. Restore
+      // the fallthrough path before any such frame access.
+      Restore(MBB, std::next(MI.getIterator()));
+      if (MI.getOpcode() != TargetOpcode::INLINEASM_BR)
         continue;
-      }
 
-      // Each asm goto edge needs its own restore, including fallthrough.
-      // Other predecessors of the destination must bypass these pops.
-      SmallVector<MachineBasicBlock *> Targets(MBB.successors());
+      SmallVector<MachineBasicBlock *> Targets;
+      for (const auto &MO : MI.operands())
+        if (MO.isMBB() && !is_contained(Targets, MO.getMBB()))
+          Targets.push_back(MO.getMBB());
       for (auto *Target : Targets) {
         auto *Edge = MF.CreateMachineBasicBlock();
-        if (MBB.isLayoutSuccessor(Target))
-          MF.insert(std::next(MBB.getIterator()), Edge);
-        else
-          MF.push_back(Edge);
+        MF.push_back(Edge);
         Edge->setIsInlineAsmBrIndirectTarget();
         Edge->setLabelMustBeEmitted();
         for (auto LiveIn : Target->liveins())
           Edge->addLiveIn(LiveIn);
-        // INLINEASM_BR is not a terminator. Rewrite its label operands
-        // separately from the ordinary branches and successor list.
+        // A normal branch may also reach this destination after the pops.
+        bool Direct = MBB.isLayoutSuccessor(Target) && MBB.canFallThrough();
+        for (const auto &Term : MBB.terminators())
+          for (const auto &MO : Term.operands())
+            Direct |= MO.isMBB() && MO.getMBB() == Target;
         for (auto &MO : MI.operands())
           if (MO.isMBB() && MO.getMBB() == Target)
             MO.setMBB(Edge);
-        MBB.ReplaceUsesOfBlockWith(Target, Edge);
+        if (Direct)
+          MBB.addSuccessorWithoutProb(Edge);
+        else
+          MBB.replaceSuccessor(Target, Edge);
         Edge->addSuccessor(Target);
         Restore(*Edge, Edge->end());
         BuildMI(Edge, DL, TII.get(I8086::JMP)).addMBB(Target);

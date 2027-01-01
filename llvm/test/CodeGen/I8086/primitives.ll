@@ -196,7 +196,8 @@ define i16 @mul_word(i16 %a, i16 %b) {
 
 define i8 @unsigned_byte(i8 %a, i8 %b) {
 ; CHECK-LABEL: unsigned_byte:
-; CHECK:       mov ah, 0
+; CHECK:       mov ax, 0
+; CHECK:       mov al, {{[a-d][lh]}}
 ; CHECK:       div dl
 ; CHECK-NEXT:  mov al, ah
   %v = urem i8 %a, %b
@@ -206,7 +207,8 @@ define i8 @unsigned_byte(i8 %a, i8 %b) {
 define i8 @signed_byte(i8 %a, i8 %b) {
 ; CHECK-LABEL: signed_byte:
 ; CHECK:       cbw
-; CHECK-NEXT:  idiv dl
+; CHECK:       cwd
+; CHECK-NEXT:  idiv {{[a-d]x|si|di}}
 ; CHECK:       ret
   %v = sdiv i8 %a, %b
   ret i8 %v
@@ -215,7 +217,8 @@ define i8 @signed_byte(i8 %a, i8 %b) {
 define i16 @signed_word(i16 %a, i16 %b) {
 ; CHECK-LABEL: signed_word:
 ; CHECK:       mov [[DIVISOR:[a-z]+]], [bp+6]
-; CHECK-NEXT:  cwd
+; CHECK:       cmp [[DIVISOR]], 1
+; CHECK:       cwd
 ; CHECK-NEXT:  idiv [[DIVISOR]]
 ; CHECK-NEXT:  mov ax, dx
   %v = srem i16 %a, %b

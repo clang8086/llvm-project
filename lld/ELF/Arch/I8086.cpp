@@ -76,7 +76,9 @@ public:
       *loc = val;
       break;
     case R_8086_16:
-      checkIntUInt(ctx, loc, val, 16, rel);
+      // Near pointer arithmetic wraps within the segment. Validate the
+      // symbol itself before adding the displacement modulo 65536.
+      checkIntUInt(ctx, loc, val - rel.addend, 16, rel);
       write16le(loc, val);
       break;
     case R_8086_PC16:

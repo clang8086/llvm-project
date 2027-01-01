@@ -3610,6 +3610,12 @@ static void RenderSSPOptions(const Driver &D, const ToolChain &TC,
     else if (A->getOption().matches(options::OPT_fstack_protector_all))
       StackProtectorLevel = LangOptions::SSPReq;
 
+    if (EffectiveTriple.getArch() == llvm::Triple::i8086 &&
+        StackProtectorLevel != LangOptions::SSPOff) {
+      D.Diag(diag::err_drv_unsupported_opt_for_target)
+          << A->getSpelling() << EffectiveTriple.getTriple();
+      return;
+    }
     if (EffectiveTriple.isBPF() && StackProtectorLevel != LangOptions::SSPOff) {
       D.Diag(diag::warn_drv_unsupported_option_for_target)
           << A->getSpelling() << EffectiveTriple.getTriple();

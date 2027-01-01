@@ -4307,7 +4307,8 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
                    : llvm::ConstantInt::get(Int32Ty, 3);
     Value *Data = llvm::ConstantInt::get(Int32Ty, 1);
     Function *F = CGM.getIntrinsic(Intrinsic::prefetch, Address->getType());
-    Builder.CreateCall(F, {Address, RW, Locality, Data});
+    Builder.CreateCall(F, {Address, Builder.CreateZExtOrTrunc(RW, Int32Ty),
+                           Builder.CreateZExtOrTrunc(Locality, Int32Ty), Data});
     return RValue::get(nullptr);
   }
   case Builtin::BI__builtin_readcyclecounter: {
@@ -5321,7 +5322,8 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
                                                    getContext().UnsignedIntTy);
     Function *F =
         CGM.getIntrinsic(Intrinsic::returnaddress, {CGM.ProgramPtrTy});
-    return RValue::get(Builder.CreateCall(F, Depth));
+    return RValue::get(
+        Builder.CreateCall(F, Builder.CreateZExtOrTrunc(Depth, Int32Ty)));
   }
   case Builtin::BI_ReturnAddress: {
     Function *F =
@@ -5332,7 +5334,8 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
     Value *Depth = ConstantEmitter(*this).emitAbstract(E->getArg(0),
                                                    getContext().UnsignedIntTy);
     Function *F = CGM.getIntrinsic(Intrinsic::frameaddress, AllocaInt8PtrTy);
-    return RValue::get(Builder.CreateCall(F, Depth));
+    return RValue::get(
+        Builder.CreateCall(F, Builder.CreateZExtOrTrunc(Depth, Int32Ty)));
   }
   case Builtin::BI__builtin_stack_address: {
     return RValue::get(Builder.CreateCall(

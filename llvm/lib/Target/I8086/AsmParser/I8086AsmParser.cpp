@@ -232,9 +232,20 @@ class I8086AsmParser final : public MCTargetAsmParser {
         SMLoc End;
         if (getParser().parsePrimaryExpr(Term, End))
           return true;
-        if (Minus)
-          Term = MCUnaryExpr::createMinus(Term, getContext());
-        D = D ? MCBinaryExpr::createAdd(D, Term, getContext()) : Term;
+        // Keep additive terms separate so registers can occur on either
+        // side of the displacement. Multiplication binds within a term.
+        while (parseOptionalToken(AsmToken::Star)) {
+          const MCExpr *Factor;
+          if (getParser().parsePrimaryExpr(Factor, End))
+            return true;
+          Term = MCBinaryExpr::createMul(Term, Factor, getContext());
+        }
+        if (!D)
+          D = Minus ? MCUnaryExpr::createMinus(Term, getContext()) : Term;
+        else if (Minus)
+          D = MCBinaryExpr::createSub(D, Term, getContext());
+        else
+          D = MCBinaryExpr::createAdd(D, Term, getContext());
       }
     } while (!getTok().is(AsmToken::RBrac));
     if (First)

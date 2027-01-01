@@ -12,6 +12,20 @@
 ; RUN: ld.lld %t/large.o -o %t/large.com
 ; RUN: %python -c "b=open(r'%t/large.com','rb').read(); i=b.index(b'\xb8'); p=int.from_bytes(b[i+1:i+3],'little')-256; assert b[p:p+2]==b'\x2a\x00' and int.from_bytes(b[i+4:i+6],'little')==256+i+6"
 
+; RUN: llvm-mc -triple=i8086 -filetype=obj %t/wrap.s -o %t/wrap.o
+; RUN: ld.lld %t/wrap.o -o %t/wrap.com
+; RUN: %python -c "assert open(r'%t/wrap.com','rb').read().endswith(bytes.fromhex('b8 ec 08 8b 9f 07 00 c3'))"
+
+;--- wrap.s
+.globl _start
+_start:
+  mov ax, high+25536
+  mov bx, [bx+end-_start]
+end: ret
+.bss
+.space 42000
+high: .space 1
+
 ;--- bad.s
 .globl _start, target
 _start:

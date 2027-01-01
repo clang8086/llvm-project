@@ -68,6 +68,18 @@ class I8086DAGToDAGISel final : public SelectionDAGISel {
 public:
   using SelectionDAGISel::SelectionDAGISel;
 
+  bool SelectInlineAsmMemoryOperand(const SDValue &Op,
+                                    InlineAsm::ConstraintCode Constraint,
+                                    std::vector<SDValue> &OutOps) override {
+    if (Constraint != InlineAsm::ConstraintCode::m)
+      return true;
+    SDLoc DL(Op);
+    SDValue RC = CurDAG->getTargetConstant(I8086::AddrRegsRegClassID, DL,
+                                          MVT::i16);
+    OutOps.emplace_back(CurDAG->getMachineNode(TargetOpcode::COPY_TO_REGCLASS,
+                                              DL, MVT::i16, Op, RC), 0);
+    return false;
+  }
   bool selectStackSlot(SDValue Addr, SDValue &Slot) {
     auto *FI = dyn_cast<FrameIndexSDNode>(Addr);
     if (!FI)
@@ -121,7 +133,7 @@ public:
       return selectMulDiv(N, I8086::IMULb, I8086::IMULw);
     case ISD::UDIVREM:
       return selectMulDiv(N, I8086::DIVb, I8086::DIVw);
-    case ISD::SDIVREM:
+    case I8086ISD::SDIVREM:
       return selectMulDiv(N, I8086::IDIVb, I8086::IDIVw);
     default:
       SelectCode(N);
@@ -139,18 +151,24 @@ void I8086DAGToDAGISel::selectMulDiv(SDNode *N, unsigned ByteOpcode,
   Register Low = IsByte ? I8086::AL : I8086::AX;
   Register High = IsByte ? I8086::AH : I8086::DX;
   SDValue Entry = CurDAG->getEntryNode();
-  SDValue Glue =
-      CurDAG->getCopyToReg(Entry, DL, Low, N->getOperand(0), SDValue())
-          .getValue(1);
-
-  // The dividend must be extended to AH:AL or DX:AX before division.
-  if (N->getOpcode() == ISD::SDIVREM) {
-    Glue = SDValue(CurDAG->getMachineNode(IsByte ? I8086::CBW : I8086::CWD, DL,
-                                          MVT::Glue, Glue),
-                   0);
-  } else if (N->getOpcode() == ISD::UDIVREM) {
-    SDValue Zero(CurDAG->getMachineNode(IsByte ? I8086::MOVri8 : I8086::MOVri16,
-                                        DL, VT,
+  SDValue Dividend = N->getOperand(0);
+  bool ByteDiv = IsByte && N->getOpcode() == ISD::UDIVREM;
+  if (ByteDiv) {
+    // DIV reads all of AX. Separate partial copies can lose the low byte
+    // when the dividend was allocated to AH.
+    SDValue Zero(CurDAG->getMachineNode(
+                     I8086::MOVri16, DL, MVT::i16,
+                     CurDAG->getTargetConstant(0, DL, MVT::i16)), 0);
+    Dividend = CurDAG->getTargetInsertSubreg(I8086::sub_lo, DL, MVT::i16,
+                                            Zero, Dividend);
+  }
+  Register Input = ByteDiv ? Register(I8086::AX) : Low;
+  SDValue Glue = CurDAG->getCopyToReg(Entry, DL, Input, Dividend, SDValue())
+                     .getValue(1);
+  if (N->getOpcode() == I8086ISD::SDIVREM) {
+    Glue = SDValue(CurDAG->getMachineNode(I8086::CWD, DL, MVT::Glue, Glue), 0);
+  } else if (N->getOpcode() == ISD::UDIVREM && !IsByte) {
+    SDValue Zero(CurDAG->getMachineNode(I8086::MOVri16, DL, VT,
                                         CurDAG->getTargetConstant(0, DL, VT)),
                  0);
     Glue = CurDAG->getCopyToReg(Entry, DL, High, Zero, Glue).getValue(1);

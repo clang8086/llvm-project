@@ -11,6 +11,8 @@
 #include "TargetInfo/I8086TargetInfo.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
@@ -115,6 +117,16 @@ public:
     return MCOperand::createExpr(Symbol);
   }
 
+  bool PrintAsmMemoryOperand(const MachineInstr *MI, unsigned OpNo,
+                             const char *ExtraCode, raw_ostream &OS) override {
+    if ((ExtraCode && *ExtraCode) || !MI->getOperand(OpNo).isReg())
+      return true;
+    OS << '[';
+    PrintAsmOperand(MI, OpNo, nullptr, OS);
+    OS << ']';
+    return false;
+  }
+
   bool PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
                        const char *ExtraCode, raw_ostream &OS) override {
     if (ExtraCode && *ExtraCode)
@@ -130,6 +142,28 @@ public:
     else
       return true;
     return false;
+  }
+
+  void emitInlineAsmEnd(const MCSubtargetInfo &, const MCSubtargetInfo *,
+                        const MachineInstr *MI) override {
+    if (!MI)
+      return;
+    StringRef Asm = MI->getOperand(0).getSymbolName();
+    while (!Asm.empty()) {
+      auto [Line, Rest] = Asm.split('\n');
+      Asm = Rest;
+      auto [Code, Comment] = Line.split(';');
+      if (Code.trim().empty() || Comment.trim().empty())
+        continue;
+      const MDNode *Loc = MI->getLocCookieMD();
+      uint64_t Cookie = Loc ? mdconst::extract<ConstantInt>(Loc->getOperand(0))
+                                  ->getZExtValue()
+                            : 0;
+      MI->getMF()->getFunction().getContext().diagnose(DiagnosticInfoInlineAsm(
+          Cookie, "semicolon starts a comment in 8086 inline asm; use a newline "
+                  "between instructions", DS_Warning));
+      break;
+    }
   }
 
   void emitInstruction(const MachineInstr *MI) override {
@@ -152,10 +186,15 @@ public:
 unsigned I8086InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   if (MI.isMetaInstruction())
     return 0;
-  if (MI.isInlineAsm())
-    return getInlineAsmLength(MI.getOperand(0).getSymbolName(),
-                              MI.getMF()->getTarget().getMCAsmInfo(),
+  if (MI.isInlineAsm()) {
+    StringRef Asm = MI.getOperand(0).getSymbolName();
+    // Repetition directives can expand beyond the reach of a short branch
+    // regardless of the number of source lines.
+    if (Asm.contains(".fill") || Asm.contains(".rept"))
+      return 128;
+    return getInlineAsmLength(Asm.data(), MI.getMF()->getTarget().getMCAsmInfo(),
                               &MI.getMF()->getSubtarget());
+  }
   I8086::Encoding Encoding;
   unsigned Opcode = lowerEncoding(&MI, Encoding);
   return Encoding.size(*I8086::lookupForm(Opcode));

@@ -34,7 +34,8 @@ enum NodeType {
   CMP,
   TEST,
   BR_CC,
-  SELECT_CC
+  SELECT_CC,
+  SDIVREM
 };
 }
 
@@ -124,6 +125,11 @@ public:
   std::pair<unsigned, const TargetRegisterClass *>
   getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
                                StringRef Constraint, MVT VT) const override;
+  EVT getSetCCResultType(const DataLayout &DL, LLVMContext &Context,
+                         EVT VT) const override {
+    // Even illegal vectors need a result type during scalarization.
+    return VT.isVector() ? VT.changeVectorElementTypeToInteger() : MVT::i16;
+  }
   MVT getScalarShiftAmountTy(const DataLayout &DL, EVT VT) const override {
     return MVT::i8;
   }

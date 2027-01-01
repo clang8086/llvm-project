@@ -147,3 +147,5 @@ std                       ; CHECK: encoding: [0xfd]
 mov al, 010               ; CHECK: encoding: [0xb0,0x0a]
 mov al, 0b1010            ; CHECK: encoding: [0xb0,0x0a]
 mov al, 1010b             ; CHECK: encoding: [0xb0,0x0a]
+
+mov ax, [bx+2*4]          ; CHECK: encoding: [0x8b,0x47,0x08]

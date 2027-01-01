@@ -19,6 +19,20 @@ class I8086ABIInfo final : public DefaultABIInfo {
 public:
   using DefaultABIInfo::DefaultABIInfo;
 
+  void computeInfo(CGFunctionInfo &FI) const override {
+    DefaultABIInfo::computeInfo(FI);
+    // The stack guarantees word alignment. Copy over-aligned byval
+    // arguments into naturally aligned local storage in the callee.
+    for (auto &Arg : FI.arguments()) {
+      ABIArgInfo &Info = Arg.info;
+      if (Info.isIndirect() && Info.getIndirectByVal() &&
+          Info.getIndirectAlign() > CharUnits::fromQuantity(2)) {
+        Info.setIndirectAlign(CharUnits::fromQuantity(2));
+        Info.setIndirectRealign(true);
+      }
+    }
+  }
+
   RValue EmitVAArg(CodeGenFunction &CGF, Address VAListAddr, QualType Ty,
                    AggValueSlot Slot) const override {
     // Even an empty GNU struct occupies one word (CCPassByVal<2, 2>).
