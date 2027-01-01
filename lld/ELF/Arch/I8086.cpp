@@ -158,12 +158,25 @@ static Defined *entrySymbol(Ctx &ctx) {
   return dyn_cast_or_null<Defined>(ctx.symtab->find(ctx.arg.entry));
 }
 
+static bool needsZeroing(const OutputSection &sec) {
+  return (sec.flags & SHF_ALLOC) && sec.type == SHT_NOBITS && sec.size;
+}
+
 bool I8086::relaxOnce(int) const {
+  // Reserve one clear loop for the entire trailing BSS before sizing the jump.
+  unsigned initSize = llvm::any_of(ctx.outputSections, [](OutputSection *sec) {
+    return needsZeroing(*sec);
+  }) ? 17 : 0;
+  if (ctx.comInitSize != initSize) {
+    ctx.comInitSize = initSize;
+    return true;
+  }
   Defined *entry = entrySymbol(ctx);
   if (!entry || ctx.comJumpSize == 3)
     return false;
   uint64_t addr = entry->getVA(ctx);
-  if (addr == comBase || (ctx.comJumpSize == 2 && addr <= comBase + 2 + 127))
+  uint64_t jump = comBase + ctx.comInitSize;
+  if (addr == jump || (ctx.comJumpSize == 2 && addr <= jump + 2 + 127))
     return false;
   // Try the short jump first. Reserving it can move the destination across
   // an alignment boundary, so check the updated address on the next pass.
@@ -175,7 +188,7 @@ void elf::checkComLayout(Ctx &ctx) {
   for (OutputSection *sec : ctx.outputSections) {
     if (!(sec->flags & SHF_ALLOC) || !sec->size)
       continue;
-    if (sec->addr < comBase + ctx.comJumpSize || sec->addr >= 0x10000 ||
+    if (sec->addr < comBase + getHeaderSize(ctx) || sec->addr >= 0x10000 ||
         sec->size > 0x10000 - sec->addr)
       ErrAlways(ctx) << "section " << sec->name
                      << " does not fit in the DOS COM segment";
@@ -195,14 +208,46 @@ void elf::checkComLayout(Ctx &ctx) {
 }
 
 void elf::writeComEntry(Ctx &ctx) {
+  uint8_t *out = ctx.bufferStart;
+  if (ctx.comInitSize) {
+    // DOS sets ES to the program segment. Preserve the entry registers,
+    // including the FCB status in AX, and leave the direction flag clear.
+    *out++ = 0x50; // push ax
+    *out++ = 0x51; // push cx
+    *out++ = 0x57; // push di
+    *out++ = 0xfc; // cld
+    *out++ = 0x31; // xor ax, ax
+    *out++ = 0xc0;
+    uint64_t start = 0;
+    uint64_t end = 0;
+    for (const OutputSection *sec : ctx.outputSections) {
+      if (!needsZeroing(*sec))
+        continue;
+      if (!start)
+        start = sec->addr;
+      end = sec->addr + sec->size;
+    }
+    *out++ = 0xbf; // mov di, address
+    write16le(out, start);
+    out += 2;
+    *out++ = 0xb9; // mov cx, size
+    write16le(out, end - start);
+    out += 2;
+    *out++ = 0xf3; // rep stosb
+    *out++ = 0xaa;
+    *out++ = 0x5f; // pop di
+    *out++ = 0x59; // pop cx
+    *out++ = 0x58; // pop ax
+    assert(out == ctx.bufferStart + ctx.comInitSize);
+  }
   if (!ctx.comJumpSize)
     return;
-  uint64_t disp = entrySymbol(ctx)->getVA(ctx) - comBase - ctx.comJumpSize;
+  uint64_t disp = entrySymbol(ctx)->getVA(ctx) - comBase - getHeaderSize(ctx);
   if (ctx.comJumpSize == 2) {
-    ctx.bufferStart[0] = 0xeb;
-    ctx.bufferStart[1] = disp;
+    out[0] = 0xeb;
+    out[1] = disp;
   } else {
-    ctx.bufferStart[0] = 0xe9;
-    write16le(ctx.bufferStart + 1, disp);
+    out[0] = 0xe9;
+    write16le(out + 1, disp);
   }
 }

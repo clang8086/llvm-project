@@ -657,6 +657,7 @@ struct Ctx : CommonLinkerContext {
   // These variables are initialized by Writer and should not be used before
   // Writer is initialized.
   uint8_t *bufferStart = nullptr;
+  unsigned comInitSize = 0;
   unsigned comJumpSize = 0;
   PhdrEntry *tlsPhdr = nullptr;
   SmallVector<std::unique_ptr<PhdrEntry>, 0> phdrs;

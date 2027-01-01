@@ -585,6 +585,8 @@ void tools::AddLinkerInputs(const ToolChain &TC, const InputInfoList &Inputs,
 
 const char *tools::getLDMOption(const llvm::Triple &T, const ArgList &Args) {
   switch (T.getArch()) {
+  case llvm::Triple::i8086:
+    return "elf_i8086";
   case llvm::Triple::x86:
     if (T.isOSIAMCU())
       return "elf_iamcu";

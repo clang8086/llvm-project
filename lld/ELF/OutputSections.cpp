@@ -289,7 +289,7 @@ static void sortByOrder(MutableArrayRef<InputSection *> in,
 
 uint64_t elf::getHeaderSize(Ctx &ctx) {
   if (ctx.arg.oFormatBinary)
-    return ctx.comJumpSize;
+    return ctx.comInitSize + ctx.comJumpSize;
   return ctx.out.elfHeader->size + ctx.out.programHeaders->size;
 }
 

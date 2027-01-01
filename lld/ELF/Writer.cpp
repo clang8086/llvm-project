@@ -627,6 +627,7 @@ static bool isRelroSection(Ctx &ctx, const OutputSection *sec) {
 enum RankFlags {
   RF_NOT_ADDR_SET = 1 << 27,
   RF_NOT_ALLOC = 1 << 26,
+  RF_COM_BSS = 1 << 25,
   RF_LARGE_EXEC_WRITE = 1 << 16,
   RF_LARGE_ALT = 1 << 15,
   RF_WRITE = 1 << 14,
@@ -653,6 +654,11 @@ unsigned elf::getSectionRank(Ctx &ctx, OutputSection &osec) {
   // so debug info doesn't change addresses in actual code.
   if (!(osec.flags & SHF_ALLOC))
     return rank | RF_NOT_ALLOC;
+
+  // A COM file is loaded as one contiguous image. Keep all uninitialized
+  // storage after the file-backed sections regardless of permissions.
+  if (ctx.arg.emachine == EM_8086 && osec.type == SHT_NOBITS)
+    return rank | RF_COM_BSS;
 
   // Sort sections based on their access permission in the following
   // order: R, RX, RXW, RW(RELRO), RW(non-RELRO).
@@ -891,6 +897,27 @@ template <class ELFT> void Writer<ELFT>::setReservedSymbolSections() {
     OutputSection *sbss =
         ctx.arg.emachine == EM_RISCV ? findSection(ctx, ".sbss") : nullptr;
     ctx.sym.bss->section = sbss ? sbss : findSection(ctx, ".bss");
+  }
+
+  // DOS COM images have no PT_LOAD headers. Anchor the end symbols to the
+  // last allocated section, including NOBITS storage omitted from the file.
+  if (ctx.arg.emachine == EM_8086 && ctx.arg.oFormatBinary) {
+    OutputSection *lastAlloc = nullptr;
+    for (OutputSection *os : ctx.outputSections)
+      if (os->flags & SHF_ALLOC)
+        lastAlloc = os;
+    if (ctx.sym.end1)
+      ctx.sym.end1->section = lastAlloc;
+    if (ctx.sym.end2)
+      ctx.sym.end2->section = lastAlloc;
+    if (ctx.sym.bss) {
+      auto first = llvm::find_if(ctx.outputSections, [](OutputSection *os) {
+        return (os->flags & SHF_ALLOC) && os->type == SHT_NOBITS;
+      });
+      ctx.sym.bss->section =
+          first == ctx.outputSections.end() ? lastAlloc : *first;
+      ctx.sym.bss->value = first == ctx.outputSections.end() ? -1 : 0;
+    }
   }
 
   // Setup MIPS _gp_disp/__gnu_local_gp symbols which should

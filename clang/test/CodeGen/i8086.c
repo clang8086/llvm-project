@@ -1,0 +1,54 @@
+// REQUIRES: i8086-registered-target
+// RUN: %clang -target i8086-unknown-none -ffreestanding -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
+// RUN: %clang -target i8086-unknown-none -ffreestanding -O0 -c %s -o %t.o
+// RUN: %clang -target i8086-unknown-none -ffreestanding -O2 -S %s -o - | FileCheck %s
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#if !defined(__i8086__) || __STDC_HOSTED__
+#error expected freestanding I8086
+#endif
+_Static_assert(sizeof(int) == 2 && sizeof(void *) == 2, "word size");
+_Static_assert(sizeof(long) == 4 && sizeof(long long) == 8, "wide integers");
+_Static_assert(sizeof(size_t) == 2 && sizeof(ptrdiff_t) == 2, "offsets");
+_Static_assert(_Alignof(uint64_t) == 2 && _Alignof(double) == 2, "alignment");
+_Static_assert(sizeof(va_list) == 2, "near va_list");
+
+// IR: target datalayout = "e-m:e-p:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16"
+struct pair { unsigned x, y; };
+
+// IR: define{{.*}} void @make(ptr{{.*}}sret(%struct.pair)
+// CHECK-LABEL: make:
+__attribute__((noinline)) struct pair make(unsigned x, unsigned y) {
+  return (struct pair){x, y};
+}
+
+// IR: define{{.*}} i16 @sum(ptr{{.*}}byval(%struct.pair)
+// CHECK-LABEL: sum:
+__attribute__((noinline)) unsigned sum(struct pair p, unsigned n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  unsigned total = p.x + p.y;
+  for (unsigned i = 0; i < n; ++i)
+    total += va_arg(ap, unsigned);
+  va_end(ap);
+  return total;
+}
+
+extern int write_dos(const char *, unsigned);
+static const char message[] = "Hello from C!\r\n";
+static volatile unsigned counter;
+
+// CHECK-LABEL: main:
+// CHECK: call make
+// CHECK: call sum
+// CHECK: call write_dos
+int main(void) {
+  struct pair p = make(2, 3);
+  counter = sum(p, 2, 4u, 5u);
+  if (counter != 14)
+    return 1;
+  return write_dos(message, sizeof(message) - 1) != sizeof(message) - 1;
+}

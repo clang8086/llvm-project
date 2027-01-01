@@ -39,6 +39,10 @@ public:
   bool initGCCInstallation(const llvm::Triple &Triple,
                            const llvm::opt::ArgList &Args);
   bool hasValidGCCInstallation() const { return IsGCCInstallationValid; }
+  const char *getDefaultLinker() const override {
+    return getArch() == llvm::Triple::i8086 ? "ld.lld"
+                                            : Generic_ELF::getDefaultLinker();
+  }
   bool isBareMetal() const override { return true; }
   bool isCrossCompiling() const override { return true; }
   bool HasNativeLLVMSupport() const override { return true; }
