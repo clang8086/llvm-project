@@ -39,10 +39,14 @@ public:
     resetDataLayout();
   }
 
-  void getTargetDefines(const LangOptions &,
+  void getTargetDefines(const LangOptions &Opts,
                         MacroBuilder &Builder) const override {
     Builder.defineMacro("__i8086__");
     Builder.defineMacro("__I8086__");
+    if (Opts.C11) {
+      Builder.defineMacro("__STDC_NO_ATOMICS__");
+      Builder.defineMacro("__STDC_NO_THREADS__");
+    }
   }
   llvm::SmallVector<Builtin::InfosShard> getTargetBuiltins() const override {
     return {};

@@ -10,6 +10,11 @@
 #if !defined(__i8086__) || __STDC_HOSTED__
 #error expected freestanding I8086
 #endif
+#if __STDC_VERSION__ >= 201112L
+#if __STDC_NO_ATOMICS__ != 1 || __STDC_NO_THREADS__ != 1
+#error expected no C atomics or threads
+#endif
+#endif
 _Static_assert(sizeof(int) == 2 && sizeof(void *) == 2, "word size");
 _Static_assert(sizeof(long) == 4 && sizeof(long long) == 8, "wide integers");
 _Static_assert(sizeof(size_t) == 2 && sizeof(ptrdiff_t) == 2, "offsets");

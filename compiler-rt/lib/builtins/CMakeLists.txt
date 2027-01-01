@@ -854,6 +854,60 @@ set(armv8m.base_SOURCES ${thumb1_SOURCES})
 set(armv8m.main_SOURCES ${arm_SOURCES})
 set(armv8.1m.main_SOURCES ${arm_SOURCES})
 
+# The 8086 has 16-bit int and near pointers. The generic DI routines
+# use SI operations, which must bottom out in native word instructions.
+set(i8086_SOURCES
+  i8086/abort.S
+  i8086/memory.c
+  i8086/mulsi3.S
+  i8086/negsi2.c
+  i8086/shifts.S
+  absvdi2.c
+  absvsi2.c
+  addvdi3.c
+  addvsi3.c
+  ashldi3.c
+  ashrdi3.c
+  bswapdi2.c
+  bswapsi2.c
+  clear_cache.c
+  clzdi2.c
+  clzsi2.c
+  cmpdi2.c
+  ctzdi2.c
+  ctzsi2.c
+  divdi3.c
+  divmoddi4.c
+  divmodsi4.c
+  divsi3.c
+  ffsdi2.c
+  ffssi2.c
+  lshrdi3.c
+  moddi3.c
+  modsi3.c
+  muldi3.c
+  mulodi4.c
+  mulosi4.c
+  mulvdi3.c
+  mulvsi3.c
+  negdi2.c
+  negvdi2.c
+  negvsi2.c
+  paritydi2.c
+  paritysi2.c
+  popcountdi2.c
+  popcountsi2.c
+  subvdi3.c
+  subvsi3.c
+  ucmpdi2.c
+  udivdi3.c
+  udivmoddi4.c
+  udivmodsi4.c
+  udivsi3.c
+  umoddi3.c
+  umodsi3.c
+)
+
 # 8-bit AVR MCU
 set(avr_SOURCES
   avr/mulqi3.S
@@ -1079,6 +1133,9 @@ else ()
       cmake_push_check_state()
       # TODO: we should probably make most of the checks in builtin-config depend on the target flags.
       set(BUILTIN_CFLAGS_${arch} ${BUILTIN_CFLAGS})
+      if(arch STREQUAL "i8086")
+        list(APPEND BUILTIN_CFLAGS_${arch} -ffreestanding)
+      endif()
       # CMAKE_REQUIRED_FLAGS must be a space separated string
       # Join BUILTIN_CFLAGS_${arch} and TARGET_${arch}_CFLAGS as a
       # space-separated string.

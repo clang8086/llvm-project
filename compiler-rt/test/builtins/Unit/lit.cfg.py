@@ -104,7 +104,9 @@ else:
     if sys.platform in ["win32"] and execute_external:
         # Don't pass dosish path separator to msys bash.exe.
         base_lib = base_lib.replace("\\", "/")
-    if config.target_os == "Haiku":
+    if config.target_arch == "i8086":
+        config.substitutions.append(("%librt ", base_lib + " "))
+    elif config.target_os == "Haiku":
         config.substitutions.append(("%librt ", base_lib + " -lroot "))
     else:
         linker_supports_start_group = get_required_attr(

@@ -562,8 +562,8 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back(Arch == llvm::Triple::aarch64_be ? "-EB" : "-EL");
   }
 
-  bool NeedCRTs =
-      !Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles);
+  bool NeedCRTs = Arch != llvm::Triple::i8086 &&
+                  !Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles);
 
   const char *CRTBegin, *CRTEnd;
   if (NeedCRTs) {
@@ -618,12 +618,14 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back("-lm");
   }
 
-  if (!Args.hasArg(options::OPT_nostdlib, options::OPT_nodefaultlibs)) {
+  if (!Args.hasArg(options::OPT_nostdlib, options::OPT_nodefaultlibs) &&
+      !(Arch == llvm::Triple::i8086 && Args.hasArg(options::OPT_r))) {
     CmdArgs.push_back("--start-group");
     AddRunTimeLibs(TC, D, CmdArgs, Args);
-    if (!Args.hasArg(options::OPT_nolibc))
+    if (Arch != llvm::Triple::i8086 && !Args.hasArg(options::OPT_nolibc))
       CmdArgs.push_back("-lc");
-    if (TC.hasValidGCCInstallation() || detectGCCToolchainAdjacent(D))
+    if (Arch != llvm::Triple::i8086 &&
+        (TC.hasValidGCCInstallation() || detectGCCToolchainAdjacent(D)))
       CmdArgs.push_back("-lgloss");
     CmdArgs.push_back("--end-group");
   }

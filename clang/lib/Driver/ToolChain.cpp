@@ -1122,6 +1122,13 @@ ToolChain::getTargetSubDirPath(StringRef BaseDir) const {
   if (auto Path = getPathForTriple(T))
     return *Path;
 
+  // The abbreviated i8086 and i8086-none triples use the same DOS ABI.
+  if (T.getArch() == Triple::i8086 && T.getOS() == Triple::UnknownOS &&
+      T.getEnvironment() == Triple::UnknownEnvironment) {
+    if (auto Path = getPathForTriple(llvm::Triple("i8086-unknown-none")))
+      return *Path;
+  }
+
   if (T.isOSAIX()) {
     llvm::Triple AIXTriple;
     if (T.getEnvironment() == Triple::UnknownEnvironment) {
