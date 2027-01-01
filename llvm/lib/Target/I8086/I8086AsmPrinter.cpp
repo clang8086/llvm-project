@@ -181,9 +181,18 @@ public:
       }
       if (Pos == Line.size() || Line.take_front(Pos).trim().empty())
         continue;
-      StringRef Word = Line.drop_front(Pos + 1).ltrim().take_until(isSpace);
+      StringRef Comment = Line.drop_front(Pos + 1).trim();
+      StringRef Word = Comment.take_until(isSpace);
+      StringRef Operands = Comment.drop_front(Word.size()).trim();
+      // Require the operand shape as well as a mnemonic. In particular,
+      // ordinary prose starting with "in" is not a port instruction.
       if (none_of(I8086::forms(), [&](const I8086::Form &F) {
-            return Word.equals_insensitive(F.name());
+            if (!Word.equals_insensitive(F.name()))
+              return false;
+            if (F.A == I8086::None)
+              return Operands.empty();
+            return !Operands.empty() &&
+                   (F.B == I8086::None || Operands.contains(','));
           }))
         continue;
       const MDNode *Loc = MI->getLocCookieMD();

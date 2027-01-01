@@ -10,6 +10,7 @@
 #include "TargetInfo/I8086TargetInfo.h"
 #include "llvm/CodeGen/AsmPrinterAnalysis.h"
 #include "llvm/CodeGen/BranchRelaxation.h"
+#include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
@@ -90,6 +91,12 @@ public:
   // An asm can overwrite a frame base before accessing its memory operand.
   // In that case materialize the address in a separate register.
   bool usesClobberedFrameBase(SDValue Addr) const {
+    const MachineFunction &MF = CurDAG->getMachineFunction();
+    const auto &MFI = MF.getFrameInfo();
+    int FI = cast<FrameIndexSDNode>(Addr)->getIndex();
+    bool Aligned = !MFI.isFixedObjectIndex(FI) &&
+                   MF.getSubtarget().getRegisterInfo()->hasStackRealignment(MF);
+    unsigned Base = Aligned ? I8086::DI : I8086::BP;
     for (const SDUse &Use : Addr.getNode()->uses()) {
       const SDNode *User = Use.getUser();
       if (User->getOpcode() != ISD::INLINEASM &&
@@ -97,7 +104,7 @@ public:
         continue;
       for (SDValue Operand : User->op_values())
         if (auto *Reg = dyn_cast<RegisterSDNode>(Operand))
-          if (Reg->getReg() == I8086::BP || Reg->getReg() == I8086::DI)
+          if (Reg->getReg() == Base)
             return true;
     }
     return false;

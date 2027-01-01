@@ -56,6 +56,12 @@ public:
                         MCRegister Reg) const override {
     return Reg != I8086::SP;
   }
+  bool isInlineAsmReadOnlyReg(const MachineFunction &MF,
+                              MCRegister Reg) const override {
+    // Explicit inputs and outputs cannot share a live frame base. Unlike
+    // clobbers, these can overwrite the base before the asm even starts.
+    return Reg == I8086::BP || (Reg == I8086::DI && hasStackRealignment(MF));
+  }
   BitVector getReservedRegs(const MachineFunction &MF) const override;
   const TargetRegisterClass *getPointerRegClass(unsigned Kind) const override;
   bool eliminateFrameIndex(MachineBasicBlock::iterator II, int SPAdj,

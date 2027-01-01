@@ -299,7 +299,8 @@ void I8086FrameLowering::processFunctionBeforeFrameIndicesReplaced(
     for (auto &MI : MBB) {
       if (!MI.isInlineAsm())
         continue;
-      bool SaveBP = hasFP(MF) && MI.modifiesRegister(I8086::BP, &TRI);
+      // Even a frameless leaf must preserve its caller's BP.
+      bool SaveBP = MI.modifiesRegister(I8086::BP, &TRI);
       bool SaveDI = TRI.hasStackRealignment(MF) &&
                     MI.modifiesRegister(I8086::DI, &TRI);
       if (!SaveBP && !SaveDI)
