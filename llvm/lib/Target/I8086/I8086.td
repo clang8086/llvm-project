@@ -104,6 +104,15 @@ defm SUB : ALU<"sub", 5>;
 defm XOR : ALU<"xor", 6>;
 defm CMP : ALU<"cmp", 7>;
 defm MOV : Binary<"mov", 0x88>;
+// The register-only copy uses the same encoding as MOVrm16.
+def MOVrr16 : Instruction {
+  let Namespace = "I8086";
+  let OutOperandList = (outs GR16:$dst);
+  let InOperandList = (ins GR16:$src);
+  let isPseudo = 1;
+  let isCodeGenOnly = 1;
+  let isMoveReg = 1;
+}
 def MOVsr : Form<"mov", 0x8c, "RM16", "Seg">;
 def MOVrs : Form<"mov", 0x8e, "Seg", "RM16">;
 def MOVam8 : Form<"mov", 0xa0, "Acc8", "Addr8">;
@@ -111,7 +120,13 @@ def MOVam16 : Form<"mov", 0xa1, "Acc16", "Addr16">;
 def MOVma8 : Form<"mov", 0xa2, "Addr8", "Acc8">;
 def MOVma16 : Form<"mov", 0xa3, "Addr16", "Acc16">;
 def MOVri8 : Form<"mov", 0xb0, "Op8", "I8">;
-def MOVri16 : Form<"mov", 0xb8, "Op16", "I16">;
+def MOVri16 : Form<"mov", 0xb8, "Op16", "I16"> {
+  let OutOperandList = (outs GR16:$dst);
+  let InOperandList = (ins i16imm:$imm);
+  let Pattern = [(set GR16:$dst, imm:$imm)];
+  let isMoveImm = 1;
+  let isReMaterializable = 1;
+}
 def MOVmi8 : Form<"mov", 0xc6, "RM8", "I8", 0>;
 def MOVmi16 : Form<"mov", 0xc7, "RM16", "I16", 0>;
 def TEST8 : Form<"test", 0x84, "RM8", "R8">;
@@ -228,7 +243,15 @@ def LODSB : Form<"lodsb", 0xac>;
 def LODSW : Form<"lodsw", 0xad>;
 def SCASB : Form<"scasb", 0xae>;
 def SCASW : Form<"scasw", 0xaf>;
-def RET : Form<"ret", 0xc3>;
+def I8086ret : SDNode<"I8086ISD::RET_GLUE", SDTNone,
+                      [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
+def RET : Form<"ret", 0xc3> {
+  let InOperandList = (ins);
+  let Pattern = [(I8086ret)];
+  let isReturn = 1;
+  let isTerminator = 1;
+  let isBarrier = 1;
+}
 def RETF : Form<"retf", 0xcb>;
 def INT3 : Form<"int3", 0xcc>;
 def INTO : Form<"into", 0xce>;
@@ -243,6 +266,11 @@ def CLI : Form<"cli", 0xfa>;
 def STI : Form<"sti", 0xfb>;
 def CLD : Form<"cld", 0xfc>;
 def STD : Form<"std", 0xfd>;
+
+def RetCC_I8086 : CallingConv<[
+  CCIfType<[i16], CCAssignToReg<[AX]>>
+]>;
+
 def I8086InstrInfo : InstrInfo;
 def I8086 : Target {
   let InstructionSet = I8086InstrInfo;
