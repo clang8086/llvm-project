@@ -48,6 +48,12 @@ public:
     return TLOF.get();
   }
 
+  MachineFunctionInfo *
+  createMachineFunctionInfo(BumpPtrAllocator &Allocator, const Function &F,
+                            const TargetSubtargetInfo *STI) const override {
+    return MachineFunctionInfo::create<I8086MachineFunctionInfo>(Allocator, F,
+                                                                 STI);
+  }
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
   Error buildCodeGenPipeline(ModulePassManager &MPM, ModuleAnalysisManager &MAM,
                              raw_pwrite_stream &Out, raw_pwrite_stream *DwoOut,
@@ -60,6 +66,13 @@ class I8086DAGToDAGISel final : public SelectionDAGISel {
 public:
   using SelectionDAGISel::SelectionDAGISel;
 
+  bool selectStackSlot(SDValue Addr, SDValue &Slot) {
+    auto *FI = dyn_cast<FrameIndexSDNode>(Addr);
+    if (!FI)
+      return false;
+    Slot = CurDAG->getTargetFrameIndex(FI->getIndex(), MVT::i16);
+    return true;
+  }
   void selectMulDiv(SDNode *N, unsigned ByteOpcode, unsigned WordOpcode);
   void Select(SDNode *N) override {
     if (N->isMachineOpcode()) {
@@ -67,6 +80,12 @@ public:
       return;
     }
     switch (N->getOpcode()) {
+    case ISD::FrameIndex: {
+      int FI = cast<FrameIndexSDNode>(N)->getIndex();
+      SDValue Slot = CurDAG->getTargetFrameIndex(FI, MVT::i16);
+      CurDAG->SelectNodeTo(N, I8086::LEA, MVT::i16, Slot);
+      return;
+    }
     case ISD::GlobalAddress: {
       auto *GA = cast<GlobalAddressSDNode>(N);
       SDLoc DL(N);

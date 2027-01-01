@@ -9,16 +9,16 @@
 define i8 @byte_constant() {
 ; CHECK-LABEL: byte_constant:
 ; CHECK:       mov al, -1
-; CHECK-NEXT:  ret
+; CHECK:       ret
   ret i8 -1
 }
 
 define i8 @byte_ops(i8 %a, i8 %b, i8 %c, i8 %d) {
 ; CHECK-LABEL: byte_ops:
 ; CHECK:       add al, dl
-; CHECK:       xor al, bl
-; CHECK:       and al, cl
-; CHECK-NEXT:  ret
+; CHECK:       xor al, dl
+; CHECK:       and al, dl
+; CHECK:       ret
   %sum = add i8 %a, %b
   %bits = xor i8 %sum, %c
   %masked = and i8 %bits, %d
@@ -29,7 +29,7 @@ define i16 @word_ops(i16 %a, i16 %b) {
 ; CHECK-LABEL: word_ops:
 ; CHECK:       sub ax, dx
 ; CHECK-NEXT:  or ax, 256
-; CHECK-NEXT:  ret
+; CHECK:       ret
   %diff = sub i16 %a, %b
   %bits = or i16 %diff, 256
   ret i16 %bits
@@ -71,7 +71,7 @@ define i16 @shift_one(i16 %a) {
 define i8 @shift_three(i8 %a) {
 ; CHECK-LABEL: shift_three:
 ; CHECK:       mov cl, 3
-; CHECK-NEXT:  shr al, cl
+; CHECK:       shr al, cl
   %v = lshr i8 %a, 3
   ret i8 %v
 }
@@ -93,57 +93,71 @@ define i8 @rotate_byte(i8 %x) {
   ret i8 %v
 }
 
-; The fast allocator spills the live input when it needs CL for the count.
 define i8 @shift_byte(i8 %amount, i8 %value) {
 ; CHECK-LABEL: shift_byte:
-; CHECK:       mov cl, al
-; CHECK-NEXT:  shl dl, cl
-; SPILL-LABEL: shift_byte:
-; SPILL:       push bp
-; SPILL-NEXT:  mov bp, sp
-; SPILL-NEXT:  sub sp, 2
-; SPILL:       mov [bp-1], dl
-; SPILL:       mov al, [bp-1]
-; SPILL:       shl al, cl
-; SPILL-NEXT:  mov sp, bp
-; SPILL-NEXT:  pop bp
-; SPILL-NEXT:  ret
+; CHECK:       mov cl, [bp+4]
+; CHECK:       shl al, cl
   %v = shl i8 %value, %amount
   ret i8 %v
 }
 
 define i16 @shift_word(i16 %amount, i16 %value) {
 ; CHECK-LABEL: shift_word:
-; CHECK:       shl dx, cl
-; SPILL-LABEL: shift_word:
-; SPILL:       mov [bp-2], dx
-; SPILL:       mov ax, [bp-2]
-; SPILL:       shl ax, cl
+; CHECK:       mov cl, [bp+4]
+; CHECK:       shl ax, cl
   %v = shl i16 %value, %amount
   ret i16 %v
+}
+
+declare void @clobber()
+
+define i8 @spill_byte(i8 %a, i8 %b) {
+; SPILL-LABEL: spill_byte:
+; SPILL:       push bp
+; SPILL-NEXT:  mov bp, sp
+; SPILL-NEXT:  sub sp, 2
+; SPILL:       mov [bp-1], al
+; SPILL-NEXT:  call clobber
+; SPILL-NEXT:  mov al, [bp-1]
+; SPILL-NEXT:  mov sp, bp
+; SPILL-NEXT:  pop bp
+; SPILL-NEXT:  ret
+  %sum = add i8 %a, %b
+  call void @clobber()
+  ret i8 %sum
+}
+
+define i16 @spill_word(i16 %a, i16 %b) {
+; SPILL-LABEL: spill_word:
+; SPILL:       mov [bp-2], ax
+; SPILL-NEXT:  call clobber
+; SPILL-NEXT:  mov ax, [bp-2]
+  %sum = add i16 %a, %b
+  call void @clobber()
+  ret i16 %sum
 }
 
 define i16 @sign_extend(i8 %a) {
 ; CHECK-LABEL: sign_extend:
 ; CHECK:       cbw
-; CHECK-NEXT:  ret
+; CHECK:       ret
   %v = sext i8 %a to i16
   ret i16 %v
 }
 
 define i16 @zero_extend(i8 %a) {
 ; CHECK-LABEL: zero_extend:
-; CHECK:       mov [[WORD:[a-z]+]], 0
-; CHECK-NEXT:  mov {{[a-d]l}}, al
-; CHECK-NEXT:  mov ax, [[WORD]]
+; CHECK:       mov dl, [bp+4]
+; CHECK-NEXT:  mov ax, 0
+; CHECK-NEXT:  mov al, dl
   %v = zext i8 %a to i16
   ret i16 %v
 }
 
 define i8 @truncate(i16 %a, i16 %b) {
 ; CHECK-LABEL: truncate:
-; CHECK:       mov {{(al, dl|ax, dx)}}
-; CHECK-NEXT:  ret
+; CHECK:       mov al, [bp+6]
+; CHECK:       ret
   %v = trunc i16 %b to i8
   ret i8 %v
 }
@@ -151,14 +165,15 @@ define i8 @truncate(i16 %a, i16 %b) {
 define signext i8 @signed_result(i8 %a) {
 ; CHECK-LABEL: signed_result:
 ; CHECK:       cbw
-; CHECK-NEXT:  ret
+; CHECK:       ret
   ret i8 %a
 }
 
 define i16 @extended_arg(i8 zeroext %a) {
 ; CHECK-LABEL: extended_arg:
-; CHECK-NOT:   mov
-; CHECK:       ret
+; CHECK:       mov ax, [bp+4]
+; CHECK-NEXT:  pop bp
+; CHECK-NEXT:  ret
   %v = zext i8 %a to i16
   ret i16 %v
 }
@@ -166,7 +181,7 @@ define i16 @extended_arg(i8 zeroext %a) {
 define i8 @mul_byte(i8 %a, i8 %b) {
 ; CHECK-LABEL: mul_byte:
 ; CHECK:       imul dl
-; CHECK-NEXT:  ret
+; CHECK:       ret
   %v = mul i8 %a, %b
   ret i8 %v
 }
@@ -174,7 +189,7 @@ define i8 @mul_byte(i8 %a, i8 %b) {
 define i16 @mul_word(i16 %a, i16 %b) {
 ; CHECK-LABEL: mul_word:
 ; CHECK:       imul dx
-; CHECK-NEXT:  ret
+; CHECK:       ret
   %v = mul i16 %a, %b
   ret i16 %v
 }
@@ -182,7 +197,7 @@ define i16 @mul_word(i16 %a, i16 %b) {
 define i8 @unsigned_byte(i8 %a, i8 %b) {
 ; CHECK-LABEL: unsigned_byte:
 ; CHECK:       mov ah, 0
-; CHECK-NEXT:  div dl
+; CHECK:       div dl
 ; CHECK-NEXT:  mov al, ah
   %v = urem i8 %a, %b
   ret i8 %v
@@ -192,14 +207,14 @@ define i8 @signed_byte(i8 %a, i8 %b) {
 ; CHECK-LABEL: signed_byte:
 ; CHECK:       cbw
 ; CHECK-NEXT:  idiv dl
-; CHECK-NEXT:  ret
+; CHECK:       ret
   %v = sdiv i8 %a, %b
   ret i8 %v
 }
 
 define i16 @signed_word(i16 %a, i16 %b) {
 ; CHECK-LABEL: signed_word:
-; CHECK:       mov [[DIVISOR:[a-z]+]], dx
+; CHECK:       mov [[DIVISOR:[a-z]+]], [bp+6]
 ; CHECK-NEXT:  cwd
 ; CHECK-NEXT:  idiv [[DIVISOR]]
 ; CHECK-NEXT:  mov ax, dx
@@ -209,11 +224,11 @@ define i16 @signed_word(i16 %a, i16 %b) {
 
 define i16 @quotient_and_remainder(i16 %a, i16 %b) {
 ; CHECK-LABEL: quotient_and_remainder:
-; CHECK:       mov [[DIVISOR:[a-z]+]], dx
-; CHECK-NEXT:  mov dx, 0
+; CHECK:       mov dx, 0
+; CHECK:       mov [[DIVISOR:[a-z]+]], [bp+6]
 ; CHECK-NEXT:  div [[DIVISOR]]
 ; CHECK-NEXT:  add ax, dx
-; CHECK-NEXT:  ret
+; CHECK:       ret
   %q = udiv i16 %a, %b
   %r = urem i16 %a, %b
   %sum = add i16 %q, %r
@@ -222,7 +237,7 @@ define i16 @quotient_and_remainder(i16 %a, i16 %b) {
 
 define i16 @read_word(ptr %p) {
 ; CHECK-LABEL: read_word:
-; CHECK:       mov [[ADDR:bx|si|di]], ax
+; CHECK:       mov [[ADDR:bx|si|di]], [bp+4]
 ; CHECK-NEXT:  mov ax, {{\[}}[[ADDR]]{{\]}}
   %v = load i16, ptr %p
   ret i16 %v
@@ -230,7 +245,7 @@ define i16 @read_word(ptr %p) {
 
 define void @write_word(ptr %p, i16 %v) {
 ; CHECK-LABEL: write_word:
-; CHECK:       mov [bx], dx
+; CHECK:       mov [bx], ax
   store i16 %v, ptr %p
   ret void
 }
@@ -246,7 +261,7 @@ define i16 @read_signed_byte(ptr %p) {
 
 define void @write_byte(ptr %p, i16 %v) {
 ; CHECK-LABEL: write_byte:
-; CHECK:       mov [bx], dl
+; CHECK:       mov [bx], al
   %b = trunc i16 %v to i8
   store i8 %b, ptr %p
   ret void

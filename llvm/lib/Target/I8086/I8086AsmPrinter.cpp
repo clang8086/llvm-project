@@ -31,8 +31,10 @@ public:
   MCOperand lowerImmediate(const MachineOperand &MO) {
     if (MO.isImm())
       return MCOperand::createImm(MO.getImm());
-    const MCExpr *Symbol =
-        MCSymbolRefExpr::create(getSymbol(MO.getGlobal()), OutContext);
+    const MCSymbol *Sym = MO.isGlobal()
+                              ? getSymbol(MO.getGlobal())
+                              : GetExternalSymbolSymbol(MO.getSymbolName());
+    const MCExpr *Symbol = MCSymbolRefExpr::create(Sym, OutContext);
     if (MO.getOffset())
       Symbol = MCBinaryExpr::createAdd(
           Symbol, MCConstantExpr::create(MO.getOffset(), OutContext),
@@ -62,14 +64,16 @@ public:
     auto Reg = [&](unsigned I) {
       return MRI->getEncodingValue(MI->getOperand(I).getReg());
     };
-    if (Form->A == I8086::Op8 || Form->A == I8086::Op16) {
+    if (Opcode == I8086::CALL) {
+      Encoding.Immediate = lowerImmediate(MI->getOperand(0));
+    } else if (Form->A == I8086::Op8 || Form->A == I8086::Op16) {
       Encoding.Bits = Reg(0);
       if (Form->immSize())
         Encoding.Immediate = lowerImmediate(MI->getOperand(1));
-    } else if (MI->mayLoad() || MI->mayStore()) {
-      const MachineOperand &Addr = MI->getOperand(MI->mayLoad() ? 1 : 0);
+    } else if (Opcode == I8086::LEA || MI->mayLoad() || MI->mayStore()) {
+      const MachineOperand &Addr = MI->getOperand(MI->mayStore() ? 0 : 1);
       unsigned RM;
-      if (IsSpill) {
+      if (IsSpill || Opcode == I8086::LEA) {
         int64_t Offset = Addr.getImm();
         RM = (isInt<8>(Offset) ? 0x40 : 0x80) | 6;
         Encoding.Displacement = MCOperand::createImm(Offset);
@@ -79,7 +83,7 @@ public:
              : Addr.getReg() == I8086::SI ? 4
                                           : 5;
       }
-      Encoding.ModRMByte = (Reg(MI->mayLoad() ? 0 : 1) << 3) | RM;
+      Encoding.ModRMByte = (Reg(MI->mayStore() ? 1 : 0) << 3) | RM;
     } else if (Form->hasRM()) {
       // The tied source of a two-address operation is implicit in ModR/M.
       unsigned RHS = MI->isRegTiedToUseOperand(0) ? 2 : 1;

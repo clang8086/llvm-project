@@ -185,6 +185,13 @@ let mayStore = 1 in {
   def Spill16 : SpillOp<(outs), (ins i16imm:$offset, GR16:$src)>;
 }
 
+// A frame index is already relative to BP, even when SP changes for a call.
+def stackslot : ComplexPattern<iPTR, 1, "selectStackSlot", [frameindex]>;
+def : Pat<(i8 (load stackslot:$slot)), (Reload8 stackslot:$slot)>;
+def : Pat<(i16 (load stackslot:$slot)), (Reload16 stackslot:$slot)>;
+def : Pat<(store GR8:$src, stackslot:$slot), (Spill8 stackslot:$slot, GR8:$src)>;
+def : Pat<(store GR16:$src, stackslot:$slot), (Spill16 stackslot:$slot, GR16:$src)>;
+
 def MOVsr : Form<"mov", 0x8c, "RM16", "Seg">;
 def MOVrs : Form<"mov", 0x8e, "Seg", "RM16">;
 def MOVam8 : Form<"mov", 0xa0, "Acc8", "Addr8">;
@@ -212,16 +219,23 @@ def TESTmi16 : Form<"test", 0xf7, "RM16", "I16", 0>;
 def XCHG8 : Form<"xchg", 0x86, "RM8", "R8">;
 def XCHG16 : Form<"xchg", 0x87, "RM16", "R16">;
 def XCHGa : Form<"xchg", 0x90, "Acc16", "Op16">;
-def LEA : Form<"lea", 0x8d, "R16", "Mem">;
+def LEA : Form<"lea", 0x8d, "R16", "Mem"> {
+  let OutOperandList = (outs GR16:$dst);
+  let InOperandList = (ins i16imm:$offset);
+  let Uses = [BP];
+}
 def LES : Form<"les", 0xc4, "R16", "Mem">;
 def LDS : Form<"lds", 0xc5, "R16", "Mem">;
 
 def INC : Form<"inc", 0x40, "Op16">;
 def DEC : Form<"dec", 0x48, "Op16">;
+def I8086push : SDNode<"I8086ISD::PUSH", SDTypeProfile<0, 1, [SDTCisVT<0, i16>]>,
+                       [SDNPHasChain, SDNPMayStore]>;
 let Uses = [SP], Defs = [SP] in {
   def PUSH : Form<"push", 0x50, "Op16"> {
     let InOperandList = (ins GR16:$src);
     let mayStore = 1;
+    let Pattern = [(I8086push GR16:$src)];
   }
   def POP : Form<"pop", 0x58, "Op16"> {
     let OutOperandList = (outs GR16:$dst);
@@ -308,12 +322,23 @@ def INdx16 : Form<"in", 0xed, "Acc16", "Port">;
 def OUTdx8 : Form<"out", 0xee, "Port", "Acc8">;
 def OUTdx16 : Form<"out", 0xef, "Port", "Acc16">;
 
-def CALL : Form<"call", 0xe8, "Rel16">;
+def I8086call : SDNode<"I8086ISD::CALL", SDTypeProfile<0, -1, [SDTCisPtrTy<0>]>,
+                       [SDNPHasChain, SDNPOutGlue, SDNPVariadic]>;
+let isCall = 1, Uses = [SP], Defs = [FLAGS] in {
+  def CALL : Form<"call", 0xe8, "Rel16"> {
+    let InOperandList = (ins i16imm:$callee);
+  }
+  def CALLm : Form<"call", 0xff, "RM16", "None", 2> {
+    let InOperandList = (ins GR16:$callee);
+    let Pattern = [(I8086call GR16:$callee)];
+  }
+}
+def : Pat<(I8086call tglobaladdr:$callee), (CALL tglobaladdr:$callee)>;
+def : Pat<(I8086call texternalsym:$callee), (CALL texternalsym:$callee)>;
 def JMP : Form<"jmp", 0xe9, "Rel16">;
 def JMPs : Form<"jmp", 0xeb, "Rel8">;
 def CALLf : Form<"call", 0x9a, "FarPtr">;
 def JMPf : Form<"jmp", 0xea, "FarPtr">;
-def CALLm : Form<"call", 0xff, "RM16", "None", 2>;
 def CALLfm : Form<"call", 0xff, "FarMem", "None", 3>;
 def JMPm : Form<"jmp", 0xff, "RM16", "None", 4>;
 def JMPfm : Form<"jmp", 0xff, "FarMem", "None", 5>;
@@ -373,6 +398,26 @@ def LODSB : Form<"lodsb", 0xac>;
 def LODSW : Form<"lodsw", 0xad>;
 def SCASB : Form<"scasb", 0xae>;
 def SCASW : Form<"scasw", 0xaf>;
+def I8086callseq_start : SDNode<"ISD::CALLSEQ_START",
+    SDCallSeqStart<[SDTCisVT<0, i16>, SDTCisVT<1, i16>]>,
+    [SDNPHasChain, SDNPOutGlue]>;
+def I8086callseq_end : SDNode<"ISD::CALLSEQ_END",
+    SDCallSeqEnd<[SDTCisVT<0, i16>, SDTCisVT<1, i16>]>,
+    [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
+
+class CallFrame<dag pattern> : Instruction {
+  let Namespace = "I8086";
+  let OutOperandList = (outs);
+  let InOperandList = (ins i16imm:$size, i16imm:$extra);
+  let Pattern = [pattern];
+  let Uses = [SP];
+  let Defs = [SP, FLAGS];
+  let isPseudo = 1;
+  let isCodeGenOnly = 1;
+}
+def ADJCALLSTACKDOWN : CallFrame<(I8086callseq_start timm:$size, timm:$extra)>;
+def ADJCALLSTACKUP : CallFrame<(I8086callseq_end timm:$size, timm:$extra)>;
+
 def I8086ret : SDNode<"I8086ISD::RET_GLUE", SDTNone,
                       [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
 def RET : Form<"ret", 0xc3> {
@@ -409,16 +454,19 @@ def ExtendByte : CCIfType<[i8], CCIf<"ArgFlags.isSExt() || ArgFlags.isZExt()",
                                      CCPromoteToType<i16>>>;
 
 def CC_I8086 : CallingConv<[
-  ExtendByte,
-  CCIfType<[i8], CCAssignToReg<[AL, DL, BL, CL]>>,
-  CCIfType<[i16], CCAssignToReg<[AX, DX, BX, CX]>>
+  CCIfByVal<CCPassByVal<2, 2>>,
+  CCIfType<[i8], CCPromoteToType<i16>>,
+  CCIfType<[i16], CCAssignToStack<2, 2>>
 ]>;
 
 def RetCC_I8086 : CallingConv<[
   ExtendByte,
   CCIfType<[i8], CCAssignToReg<[AL]>>,
-  CCIfType<[i16], CCAssignToReg<[AX]>>
+  CCIfType<[i16], CCAssignToReg<[AX, DX]>>
 ]>;
+
+// BP has a dedicated frame save. Segment registers and SP are reserved.
+def CSR_I8086 : CalleeSavedRegs<(add SI, DI, BP, DS, SP, SS, CS)>;
 
 def I8086InstrInfo : InstrInfo;
 def I8086 : Target {

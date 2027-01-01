@@ -26,8 +26,15 @@ I8086RegisterInfo::I8086RegisterInfo() : I8086GenRegisterInfo(0) {}
 
 const MCPhysReg *
 I8086RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
-  static const MCPhysReg None[] = {0};
-  return None;
+  // BP is handled by the prologue. Reserved segment registers aren't allocated.
+  static const MCPhysReg Saved[] = {I8086::SI, I8086::DI, 0};
+  return Saved;
+}
+
+const uint32_t *
+I8086RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
+                                        CallingConv::ID CC) const {
+  return CSR_I8086_RegMask;
 }
 
 BitVector I8086RegisterInfo::getReservedRegs(const MachineFunction &MF) const {
@@ -46,11 +53,14 @@ I8086RegisterInfo::getPointerRegClass(unsigned Kind) const {
 bool I8086RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
                                             int SPAdj, unsigned FIOperandNum,
                                             RegScavenger *RS) const {
-  assert(SPAdj == 0 && "Unexpected stack adjustment");
+  // All slots are BP-relative, independent of outgoing pushes.
   MachineFunction &MF = *II->getParent()->getParent();
   MachineOperand &MO = II->getOperand(FIOperandNum);
-  int64_t Offset = MF.getFrameInfo().getObjectOffset(MO.getIndex()) -
-                   MF.getSubtarget().getFrameLowering()->getOffsetOfLocalArea();
+  Register Base;
+  int64_t Offset = MF.getSubtarget()
+                       .getFrameLowering()
+                       ->getFrameIndexReference(MF, MO.getIndex(), Base)
+                       .getFixed();
   if (!isInt<16>(Offset))
     report_fatal_error("I8086 stack slot offset out of range");
   MO.ChangeToImmediate(Offset);
@@ -64,7 +74,8 @@ Register I8086RegisterInfo::getFrameRegister(const MachineFunction &MF) const {
 
 I8086InstrInfo::I8086InstrInfo(const TargetSubtargetInfo &STI,
                                const I8086RegisterInfo &RI)
-    : I8086GenInstrInfo(STI, RI) {}
+    : I8086GenInstrInfo(STI, RI, I8086::ADJCALLSTACKDOWN,
+                        I8086::ADJCALLSTACKUP) {}
 
 void I8086InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                  MachineBasicBlock::iterator I,
@@ -122,15 +133,44 @@ I8086FrameLowering::I8086FrameLowering()
     : TargetFrameLowering(StackGrowsDown, Align(2), -2, Align(2)) {}
 
 bool I8086FrameLowering::hasFPImpl(const MachineFunction &MF) const {
-  return MF.getFrameInfo().hasStackObjects();
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  return MFI.hasStackObjects() || MFI.hasVarSizedObjects() ||
+         MFI.isFrameAddressTaken() || MFI.isReturnAddressTaken() ||
+         MFI.getFramePointerPolicy() == FramePointerKind::All ||
+         (MFI.hasCalls() &&
+          (MFI.getFramePointerPolicy() == FramePointerKind::NonLeaf ||
+           MFI.getFramePointerPolicy() == FramePointerKind::NonLeafNoReserve));
+}
+
+StackOffset
+I8086FrameLowering::getFrameIndexReference(const MachineFunction &MF, int FI,
+                                           Register &FrameReg) const {
+  FrameReg = I8086::BP;
+  return StackOffset::getFixed(MF.getFrameInfo().getObjectOffset(FI) -
+                               getOffsetOfLocalArea());
+}
+
+MachineBasicBlock::iterator I8086FrameLowering::eliminateCallFramePseudoInstr(
+    MachineFunction &MF, MachineBasicBlock &MBB,
+    MachineBasicBlock::iterator I) const {
+  // PUSH allocates the outgoing area. The caller releases it after the call.
+  unsigned Size = I->getOperand(0).getImm();
+  if (I->getOpcode() == I8086::ADJCALLSTACKUP && Size) {
+    const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+    unsigned Opc = isInt<8>(Size) ? I8086::ADDmis : I8086::ADDmi16;
+    BuildMI(MBB, I, I->getDebugLoc(), TII.get(Opc), I8086::SP)
+        .addReg(I8086::SP)
+        .addImm(Size);
+  }
+  return MBB.erase(I);
 }
 
 void I8086FrameLowering::emitPrologue(MachineFunction &MF,
                                       MachineBasicBlock &MBB) const {
   uint64_t Size = MF.getFrameInfo().getStackSize();
-  if (MF.getFrameInfo().hasVarSizedObjects() || Size > 32768)
+  if (Size > 32768)
     report_fatal_error("unsupported I8086 stack frame");
-  if (!Size)
+  if (!hasFP(MF))
     return;
 
   // BP points at the saved BP, just below the near return address.
@@ -142,6 +182,8 @@ void I8086FrameLowering::emitPrologue(MachineFunction &MF,
   BuildMI(MBB, I, DebugLoc(), TII.get(I8086::MOVrr16), I8086::BP)
       .addReg(I8086::SP)
       .setMIFlag(MachineInstr::FrameSetup);
+  if (!Size)
+    return;
   BuildMI(MBB, I, DebugLoc(),
           TII.get(isInt<8>(Size) ? I8086::SUBmis : I8086::SUBmi16), I8086::SP)
       .addReg(I8086::SP)
@@ -151,13 +193,15 @@ void I8086FrameLowering::emitPrologue(MachineFunction &MF,
 
 void I8086FrameLowering::emitEpilogue(MachineFunction &MF,
                                       MachineBasicBlock &MBB) const {
-  if (!MF.getFrameInfo().getStackSize())
+  if (!hasFP(MF))
     return;
   const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
   auto I = MBB.getFirstTerminator();
-  BuildMI(MBB, I, DebugLoc(), TII.get(I8086::MOVrr16), I8086::SP)
-      .addReg(I8086::BP)
-      .setMIFlag(MachineInstr::FrameDestroy);
+  if (MF.getFrameInfo().getStackSize() ||
+      MF.getFrameInfo().hasVarSizedObjects())
+    BuildMI(MBB, I, DebugLoc(), TII.get(I8086::MOVrr16), I8086::SP)
+        .addReg(I8086::BP)
+        .setMIFlag(MachineInstr::FrameDestroy);
   BuildMI(MBB, I, DebugLoc(), TII.get(I8086::POP), I8086::BP)
       .setMIFlag(MachineInstr::FrameDestroy);
 }

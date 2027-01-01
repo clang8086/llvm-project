@@ -16,6 +16,7 @@
 #include "llvm/CodeGen/TargetLowering.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include <optional>
 
 #define GET_REGINFO_HEADER
 #include "I8086GenRegisterInfo.inc"
@@ -26,13 +27,22 @@
 
 namespace llvm {
 namespace I8086ISD {
-enum NodeType { RET_GLUE = ISD::BUILTIN_OP_END };
+enum NodeType { RET_GLUE = ISD::BUILTIN_OP_END, CALL, PUSH };
 }
+
+struct I8086MachineFunctionInfo final : MachineFunctionInfo {
+  // Incoming arguments occupy fixed objects with negative frame indices.
+  std::optional<int> SRetFI;
+  int VarArgsFI = 0;
+  I8086MachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
+};
 
 class I8086RegisterInfo final : public I8086GenRegisterInfo {
 public:
   I8086RegisterInfo();
   const MCPhysReg *getCalleeSavedRegs(const MachineFunction *MF) const override;
+  const uint32_t *getCallPreservedMask(const MachineFunction &MF,
+                                       CallingConv::ID CC) const override;
   BitVector getReservedRegs(const MachineFunction &MF) const override;
   const TargetRegisterClass *getPointerRegClass(unsigned Kind) const override;
   bool eliminateFrameIndex(MachineBasicBlock::iterator II, int SPAdj,
@@ -65,6 +75,17 @@ class I8086FrameLowering final : public TargetFrameLowering {
 
 public:
   I8086FrameLowering();
+  bool canSimplifyCallFramePseudos(const MachineFunction &MF) const override {
+    return true;
+  }
+  bool hasReservedCallFrame(const MachineFunction &MF) const override {
+    return false;
+  }
+  StackOffset getFrameIndexReference(const MachineFunction &MF, int FI,
+                                     Register &FrameReg) const override;
+  MachineBasicBlock::iterator
+  eliminateCallFramePseudoInstr(MachineFunction &MF, MachineBasicBlock &MBB,
+                                MachineBasicBlock::iterator I) const override;
   void emitPrologue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
   void emitEpilogue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
 };
@@ -84,6 +105,18 @@ public:
                                const SmallVectorImpl<ISD::InputArg> &Ins,
                                const SDLoc &DL, SelectionDAG &DAG,
                                SmallVectorImpl<SDValue> &InVals) const override;
+  void HandleByVal(CCState *State, unsigned &Size,
+                   Align Alignment) const override;
+  bool allowsMisalignedMemoryAccesses(EVT VT, unsigned AddrSpace,
+                                      Align Alignment,
+                                      MachineMemOperand::Flags Flags,
+                                      unsigned *Fast) const override;
+  bool CanLowerReturn(CallingConv::ID CallConv, MachineFunction &MF,
+                      bool IsVarArg,
+                      const SmallVectorImpl<ISD::OutputArg> &Outs,
+                      LLVMContext &Context, const Type *RetTy) const override;
+  SDValue LowerCall(CallLoweringInfo &CLI,
+                    SmallVectorImpl<SDValue> &InVals) const override;
   SDValue LowerReturn(SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
                       const SmallVectorImpl<ISD::OutputArg> &Outs,
                       const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
