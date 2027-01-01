@@ -10,6 +10,7 @@
 #include "MCTargetDesc/I8086Codec.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace llvm;
@@ -53,7 +54,7 @@ BitVector I8086RegisterInfo::getReservedRegs(const MachineFunction &MF) const {
 
 const TargetRegisterClass *
 I8086RegisterInfo::getPointerRegClass(unsigned Kind) const {
-  return &I8086::GR16RegClass;
+  return &I8086::AddrRegsRegClass;
 }
 
 bool I8086RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
@@ -68,10 +69,36 @@ bool I8086RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
                        .getFixed();
   if (!isInt<16>(Offset))
     report_fatal_error("I8086 stack slot offset out of range");
+  if (II->isInlineAsm()) {
+    // The memory group contains the frame index and a displacement.
+    MO.ChangeToRegister(Base, false);
+    II->getOperand(FIOperandNum + 1).setImm(Offset);
+    return false;
+  }
   MO.ChangeToImmediate(Offset);
   // LEA and the spill/reload pseudos have one implicit frame base.
   II->implicit_operands().begin()->setReg(Base);
   return false;
+}
+
+bool I8086RegisterInfo::shouldCoalesce(
+    MachineInstr *MI, const TargetRegisterClass *SrcRC, unsigned SubReg,
+    const TargetRegisterClass *DstRC, unsigned DstSubReg,
+    const TargetRegisterClass *NewRC, LiveIntervals &LIS) const {
+  // A byte or address use can narrow the class to a set entirely
+  // clobbered by the asm. Keep the copy that separates these uses.
+  const auto &MRI = MI->getMF()->getRegInfo();
+  for (const auto &MO : MI->operands()) {
+    if (!MO.isReg() || !MO.getReg().isVirtual())
+      continue;
+    Register Reg = MO.getReg();
+    if (MRI.getRegClass(Reg)->getNumRegs() <= NewRC->getNumRegs())
+      continue;
+    for (const MachineInstr &Use : MRI.reg_nodbg_instructions(Reg))
+      if (Use.isInlineAsm())
+        return false;
+  }
+  return true;
 }
 
 Register I8086RegisterInfo::getFrameRegister(const MachineFunction &MF) const {

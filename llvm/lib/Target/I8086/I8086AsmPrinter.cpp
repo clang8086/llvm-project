@@ -9,6 +9,8 @@
 #include "I8086Subtarget.h"
 #include "MCTargetDesc/I8086Codec.h"
 #include "TargetInfo/I8086TargetInfo.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/IR/DiagnosticInfo.h"
@@ -105,6 +107,8 @@ public:
     const MCSymbol *Sym;
     if (MO.isGlobal())
       Sym = getSymbol(MO.getGlobal());
+    else if (MO.isCPI())
+      Sym = GetCPISymbol(MO.getIndex());
     else if (MO.isBlockAddress())
       Sym = GetBlockAddressSymbol(MO.getBlockAddress());
     else
@@ -123,6 +127,14 @@ public:
       return true;
     OS << '[';
     PrintAsmOperand(MI, OpNo, nullptr, OS);
+    InlineAsm::Flag F(MI->getOperand(OpNo - 1).getImm());
+    if (F.getNumOperandRegisters() == 2) {
+      int64_t Disp = MI->getOperand(OpNo + 1).getImm();
+      if (Disp > 0)
+        OS << '+';
+      if (Disp)
+        OS << Disp;
+    }
     OS << ']';
     return false;
   }
@@ -152,8 +164,27 @@ public:
     while (!Asm.empty()) {
       auto [Line, Rest] = Asm.split('\n');
       Asm = Rest;
-      auto [Code, Comment] = Line.split(';');
-      if (Code.trim().empty() || Comment.trim().empty())
+      // Only a semicolon outside a quoted literal starts a comment.
+      char Quote = 0;
+      size_t Pos = 0;
+      for (; Pos < Line.size(); ++Pos) {
+        char C = Line[Pos];
+        if (Quote) {
+          if (C == '\\' && Pos + 1 < Line.size())
+            ++Pos;
+          else if (C == Quote)
+            Quote = 0;
+        } else if (C == '"' || C == '\'')
+          Quote = C;
+        else if (C == ';')
+          break;
+      }
+      if (Pos == Line.size() || Line.take_front(Pos).trim().empty())
+        continue;
+      StringRef Word = Line.drop_front(Pos + 1).ltrim().take_until(isSpace);
+      if (none_of(I8086::forms(), [&](const I8086::Form &F) {
+            return Word.equals_insensitive(F.name());
+          }))
         continue;
       const MDNode *Loc = MI->getLocCookieMD();
       uint64_t Cookie = Loc ? mdconst::extract<ConstantInt>(Loc->getOperand(0))
@@ -188,10 +219,11 @@ unsigned I8086InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return 0;
   if (MI.isInlineAsm()) {
     StringRef Asm = MI.getOperand(0).getSymbolName();
-    // Repetition directives can expand beyond the reach of a short branch
-    // regardless of the number of source lines.
-    if (Asm.contains(".fill") || Asm.contains(".rept"))
-      return 128;
+    // A directive can emit arbitrary data, repeat a block or align the
+    // next instruction. Force a near jump across it instead of guessing
+    // how many bytes the assembler will emit.
+    if (Asm.contains('.') || Asm.contains_insensitive("lock"))
+      return std::max(128u, 8 * (1 + unsigned(Asm.count('\n'))));
     return getInlineAsmLength(Asm.data(), MI.getMF()->getTarget().getMCAsmInfo(),
                               &MI.getMF()->getSubtarget());
   }

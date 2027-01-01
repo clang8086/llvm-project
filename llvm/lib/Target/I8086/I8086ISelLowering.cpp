@@ -11,6 +11,7 @@
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/RuntimeLibcallUtil.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -208,6 +209,43 @@ I8086TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
       .addMBB(FalseBB);
   MI.eraseFromParent();
   return JoinBB;
+}
+
+// Selection can narrow an asm operand's virtual register in place, e.g.
+// when a separate use extracts the low byte. Restore the declared class
+// before allocation, leaving the constrained uses on the original register.
+void I8086TargetLowering::finalizeLowering(MachineFunction &MF) const {
+  auto &MRI = MF.getRegInfo();
+  const auto &TII = *MF.getSubtarget().getInstrInfo();
+  const auto &TRI = *MF.getSubtarget().getRegisterInfo();
+  for (auto &MBB : MF)
+    for (auto &MI : MBB) {
+      if (!MI.isInlineAsm())
+        continue;
+      for (unsigned I = InlineAsm::MIOp_FirstOperand; I < MI.getNumOperands(); ++I) {
+        auto &MO = MI.getOperand(I);
+        if (!MO.isReg() || !MO.getReg().isVirtual() || MO.getSubReg())
+          continue;
+        Register Old = MO.getReg();
+        const auto *Wanted = MI.getRegClassConstraint(I, &TII, &TRI);
+        if (!Wanted || MRI.getRegClass(Old)->getNumRegs() >= Wanted->getNumRegs())
+          continue;
+        // A goto output may be live on multiple edges.
+        if (MO.isDef() && MI.getOpcode() == TargetOpcode::INLINEASM_BR)
+          continue;
+        Register Wide = MRI.createVirtualRegister(Wanted);
+        if (MO.isDef())
+          BuildMI(MBB, std::next(MI.getIterator()), MI.getDebugLoc(),
+                  TII.get(TargetOpcode::COPY), Old).addReg(Wide);
+        else {
+          BuildMI(MBB, MI, MI.getDebugLoc(), TII.get(TargetOpcode::COPY), Wide)
+              .addReg(Old);
+          MO.setIsKill(false);
+        }
+        MO.setReg(Wide);
+      }
+    }
+  TargetLowering::finalizeLowering(MF);
 }
 
 SDValue I8086TargetLowering::LowerOperation(SDValue Op,

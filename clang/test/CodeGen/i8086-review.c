@@ -46,7 +46,7 @@ void *addresses(void) {
 }
 
 // CHECK-LABEL: memory_operand:
-// CHECK: inc word [{{bx|si|di}}]
+// CHECK: inc word [bp+4]
 int memory_operand(int x) {
   __asm__ volatile("inc word %0" : "+m"(x));
   return x;

@@ -71,15 +71,38 @@ public:
   bool SelectInlineAsmMemoryOperand(const SDValue &Op,
                                     InlineAsm::ConstraintCode Constraint,
                                     std::vector<SDValue> &OutOps) override {
-    if (Constraint != InlineAsm::ConstraintCode::m)
+    if (Constraint != InlineAsm::ConstraintCode::m &&
+        Constraint != InlineAsm::ConstraintCode::o)
       return true;
     SDLoc DL(Op);
+    SDValue Slot;
+    if (selectStackSlot(Op, Slot) && !usesClobberedFrameBase(Op)) {
+      OutOps.push_back(Slot);
+      OutOps.push_back(CurDAG->getTargetConstant(0, DL, MVT::i16));
+      return false;
+    }
     SDValue RC = CurDAG->getTargetConstant(I8086::AddrRegsRegClassID, DL,
                                           MVT::i16);
     OutOps.emplace_back(CurDAG->getMachineNode(TargetOpcode::COPY_TO_REGCLASS,
                                               DL, MVT::i16, Op, RC), 0);
     return false;
   }
+  // An asm can overwrite a frame base before accessing its memory operand.
+  // In that case materialize the address in a separate register.
+  bool usesClobberedFrameBase(SDValue Addr) const {
+    for (const SDUse &Use : Addr.getNode()->uses()) {
+      const SDNode *User = Use.getUser();
+      if (User->getOpcode() != ISD::INLINEASM &&
+          User->getOpcode() != ISD::INLINEASM_BR)
+        continue;
+      for (SDValue Operand : User->op_values())
+        if (auto *Reg = dyn_cast<RegisterSDNode>(Operand))
+          if (Reg->getReg() == I8086::BP || Reg->getReg() == I8086::DI)
+            return true;
+    }
+    return false;
+  }
+
   bool selectStackSlot(SDValue Addr, SDValue &Slot) {
     auto *FI = dyn_cast<FrameIndexSDNode>(Addr);
     if (!FI)
@@ -110,6 +133,13 @@ public:
       SDValue Table = CurDAG->getTargetJumpTable(
           cast<JumpTableSDNode>(N)->getIndex(), MVT::i16);
       CurDAG->SelectNodeTo(N, I8086::MOVri16, MVT::i16, Table);
+      return;
+    }
+    case ISD::ConstantPool: {
+      auto *CP = cast<ConstantPoolSDNode>(N);
+      SDValue Addr = CurDAG->getTargetConstantPool(
+          CP->getConstVal(), MVT::i16, CP->getAlign(), CP->getOffset());
+      CurDAG->SelectNodeTo(N, I8086::MOVri16, MVT::i16, Addr);
       return;
     }
     case ISD::BlockAddress: {
