@@ -57,3 +57,42 @@ int main(void) {
     return 1;
   return write_dos(message, sizeof(message) - 1) != sizeof(message) - 1;
 }
+
+// Optimizing internal functions can change the IR convention to fastcc.
+// CHECK-LABEL: run_fib:
+// CHECK: call fib
+// CHECK-NEXT: add sp, 2
+static unsigned fib(unsigned n) {
+  return n < 2 ? n : fib(n - 1) + fib(n - 2);
+}
+
+unsigned run_fib(unsigned n) { return fib(n); }
+
+// CHECK-LABEL: interrupt:
+// CHECK: int 33
+void interrupt(void) { __asm__ volatile("int 0x21"); }
+
+// CHECK-LABEL: add_seven:
+// CHECK: add {{[a-z]+}}, 7
+unsigned add_seven(unsigned n) {
+  __asm__ volatile("add %0, %1" : "+r"(n) : "i"(7) : "cc");
+  return n;
+}
+
+extern void consume(char *, unsigned);
+
+// IR-LABEL: define{{.*}} void @aligned_buffer(
+// IR: alloca [16 x i8], align 16
+// CHECK-LABEL: aligned_buffer:
+// CHECK: push di
+// CHECK-NEXT: and sp, -16
+// CHECK: mov di, sp
+// CHECK: [bp+4]
+// CHECK: lea {{[a-z]+}}, [di{{.*}}]
+// CHECK: call consume
+// CHECK: mov di, [bp-2]
+// CHECK-NEXT: mov sp, bp
+void aligned_buffer(unsigned n) {
+  _Alignas(16) char buffer[16];
+  consume(buffer, n);
+}

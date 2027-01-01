@@ -115,6 +115,9 @@ public:
 class I8086TargetLowering final : public TargetLowering {
 public:
   I8086TargetLowering(const TargetMachine &TM, const TargetSubtargetInfo &STI);
+  std::pair<unsigned, const TargetRegisterClass *>
+  getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
+                               StringRef Constraint, MVT VT) const override;
   MVT getScalarShiftAmountTy(const DataLayout &DL, EVT VT) const override {
     return MVT::i8;
   }

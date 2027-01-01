@@ -44,6 +44,7 @@ public:
   explicit I8086MCAsmInfo(const MCTargetOptions &Options)
       : MCAsmInfoELF(Options) {
     CodePointerSize = 2;
+    MaxInstLength = 6; // Opcode, ModR/M, displacement and immediate.
     DollarIsPC = true;
     CalleeSaveStackSlotSize = 2;
     CommentString = ";";

@@ -43,6 +43,9 @@ BitVector I8086RegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   for (MCRegister Reg : {I8086::FLAGS, I8086::CF, I8086::SP, I8086::BP,
                          I8086::ES, I8086::CS, I8086::SS, I8086::DS})
     Reserved.set(Reg);
+  // DI anchors the aligned locals while SP moves for calls and VLAs.
+  if (hasStackRealignment(MF))
+    Reserved.set(I8086::DI);
   return Reserved;
 }
 
@@ -54,7 +57,6 @@ I8086RegisterInfo::getPointerRegClass(unsigned Kind) const {
 bool I8086RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
                                             int SPAdj, unsigned FIOperandNum,
                                             RegScavenger *RS) const {
-  // All slots are BP-relative, independent of outgoing pushes.
   MachineFunction &MF = *II->getParent()->getParent();
   MachineOperand &MO = II->getOperand(FIOperandNum);
   Register Base;
@@ -65,6 +67,8 @@ bool I8086RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   if (!isInt<16>(Offset))
     report_fatal_error("I8086 stack slot offset out of range");
   MO.ChangeToImmediate(Offset);
+  // LEA and the spill/reload pseudos have one implicit frame base.
+  II->implicit_operands().begin()->setReg(Base);
   return false;
 }
 
@@ -230,9 +234,17 @@ bool I8086FrameLowering::hasFPImpl(const MachineFunction &MF) const {
 StackOffset
 I8086FrameLowering::getFrameIndexReference(const MachineFunction &MF, int FI,
                                            Register &FrameReg) const {
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  // Fixed objects (incoming arguments) remain relative to the original BP.
+  // DI points to the bottom of the aligned frame, below all local slots.
+  if (!MFI.isFixedObjectIndex(FI) &&
+      MF.getSubtarget().getRegisterInfo()->hasStackRealignment(MF)) {
+    FrameReg = I8086::DI;
+    return StackOffset::getFixed(MFI.getObjectOffset(FI) + MFI.getStackSize() -
+                                 getOffsetOfLocalArea());
+  }
   FrameReg = I8086::BP;
-  return StackOffset::getFixed(MF.getFrameInfo().getObjectOffset(FI) -
-                               getOffsetOfLocalArea());
+  return StackOffset::getFixed(MFI.getObjectOffset(FI) - getOffsetOfLocalArea());
 }
 
 MachineBasicBlock::iterator I8086FrameLowering::eliminateCallFramePseudoInstr(
@@ -252,7 +264,13 @@ MachineBasicBlock::iterator I8086FrameLowering::eliminateCallFramePseudoInstr(
 
 void I8086FrameLowering::emitPrologue(MachineFunction &MF,
                                       MachineBasicBlock &MBB) const {
-  uint64_t Size = MF.getFrameInfo().getStackSize();
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  bool Realign = MF.getSubtarget().getRegisterInfo()->hasStackRealignment(MF);
+  uint64_t Size = MFI.getStackSize();
+  // PEI rounds the frame including the saved BP. For a realigned frame
+  // that word is outside the aligned area, so include it in the allocation.
+  if (Realign && Size)
+    Size -= getOffsetOfLocalArea();
   if (Size > 32768)
     report_fatal_error("unsupported I8086 stack frame");
   if (!hasFP(MF))
@@ -267,13 +285,28 @@ void I8086FrameLowering::emitPrologue(MachineFunction &MF,
   BuildMI(MBB, I, DebugLoc(), TII.get(I8086::MOVrr16), I8086::BP)
       .addReg(I8086::SP)
       .setMIFlag(MachineInstr::FrameSetup);
-  if (!Size)
-    return;
-  BuildMI(MBB, I, DebugLoc(),
-          TII.get(isInt<8>(Size) ? I8086::SUBmis : I8086::SUBmi16), I8086::SP)
-      .addReg(I8086::SP)
-      .addImm(Size)
-      .setMIFlag(MachineInstr::FrameSetup);
+  if (Realign) {
+    // Save the caller's DI at [bp-2] before discarding the alignment padding.
+    BuildMI(MBB, I, DebugLoc(), TII.get(I8086::PUSH))
+        .addReg(I8086::DI)
+        .setMIFlag(MachineInstr::FrameSetup);
+    int64_t Mask = -int64_t(MFI.getMaxAlign().value());
+    BuildMI(MBB, I, DebugLoc(),
+            TII.get(isInt<8>(Mask) ? I8086::ANDmis : I8086::ANDmi16), I8086::SP)
+        .addReg(I8086::SP)
+        .addImm(Mask)
+        .setMIFlag(MachineInstr::FrameSetup);
+  }
+  if (Size)
+    BuildMI(MBB, I, DebugLoc(),
+            TII.get(isInt<8>(Size) ? I8086::SUBmis : I8086::SUBmi16), I8086::SP)
+        .addReg(I8086::SP)
+        .addImm(Size)
+        .setMIFlag(MachineInstr::FrameSetup);
+  if (Realign)
+    BuildMI(MBB, I, DebugLoc(), TII.get(I8086::MOVrr16), I8086::DI)
+        .addReg(I8086::SP)
+        .setMIFlag(MachineInstr::FrameSetup);
 }
 
 void I8086FrameLowering::emitEpilogue(MachineFunction &MF,
@@ -282,7 +315,12 @@ void I8086FrameLowering::emitEpilogue(MachineFunction &MF,
     return;
   const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
   auto I = MBB.getFirstTerminator();
-  if (MF.getFrameInfo().getStackSize() ||
+  bool Realign = MF.getSubtarget().getRegisterInfo()->hasStackRealignment(MF);
+  if (Realign)
+    BuildMI(MBB, I, DebugLoc(), TII.get(I8086::Reload16), I8086::DI)
+        .addImm(-2)
+        .setMIFlag(MachineInstr::FrameDestroy);
+  if (Realign || MF.getFrameInfo().getStackSize() ||
       MF.getFrameInfo().hasVarSizedObjects())
     BuildMI(MBB, I, DebugLoc(), TII.get(I8086::MOVrr16), I8086::SP)
         .addReg(I8086::BP)

@@ -70,6 +70,19 @@ I8086TargetLowering::I8086TargetLowering(const TargetMachine &TM,
   setMaxAtomicSizeInBitsSupported(0);
 }
 
+std::pair<unsigned, const TargetRegisterClass *>
+I8086TargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
+                                                  StringRef Constraint,
+                                                  MVT VT) const {
+  if (Constraint == "r") {
+    if (VT == MVT::i8)
+      return {0, &I8086::GR8RegClass};
+    if (VT == MVT::i16)
+      return {0, &I8086::GR16RegClass};
+  }
+  return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
+}
+
 TargetLowering::ShiftLegalizationStrategy
 I8086TargetLowering::preferredShiftLegalizationStrategy(
     SelectionDAG &DAG, SDNode *N, unsigned ExpansionFactor) const {
@@ -279,8 +292,9 @@ SDValue I8086TargetLowering::LowerFormalArguments(
     const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
     SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
   MachineFunction &MF = DAG.getMachineFunction();
-  if (CallConv != CallingConv::C)
-    report_fatal_error("I8086 only supports the C calling convention");
+  // Optimized internal functions use fastcc. Both conventions use cdecl.
+  if (CallConv != CallingConv::C && CallConv != CallingConv::Fast)
+    report_fatal_error("I8086 only supports C and fast calling conventions");
   auto *Info = MF.getInfo<I8086MachineFunctionInfo>();
   MachineFrameInfo &MFI = MF.getFrameInfo();
   SmallVector<CCValAssign, 8> Locs;
@@ -376,8 +390,8 @@ static SDValue pushByVal(SelectionDAG &DAG, const SDLoc &DL, SDValue Chain,
 
 SDValue I8086TargetLowering::LowerCall(CallLoweringInfo &CLI,
                                        SmallVectorImpl<SDValue> &InVals) const {
-  if (CLI.CallConv != CallingConv::C)
-    report_fatal_error("I8086 only supports the C calling convention");
+  if (CLI.CallConv != CallingConv::C && CLI.CallConv != CallingConv::Fast)
+    report_fatal_error("I8086 only supports C and fast calling conventions");
   if (CLI.CB && CLI.CB->isMustTailCall())
     report_fatal_error("I8086 does not support musttail calls");
   CLI.IsTailCall = false;

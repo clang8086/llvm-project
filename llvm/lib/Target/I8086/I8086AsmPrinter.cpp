@@ -11,12 +11,14 @@
 #include "TargetInfo/I8086TargetInfo.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCRegisterInfo.h"
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Target/TargetMachine.h"
 
 using namespace llvm;
 
@@ -51,7 +53,9 @@ unsigned lowerEncoding(const MachineInstr *MI, I8086::Encoding &Encoding) {
     unsigned RM;
     if (IsSpill || Opcode == I8086::LEA) {
       int64_t Offset = Addr.getImm();
-      RM = (isInt<8>(Offset) ? 0x40 : 0x80) | 6;
+      // Frame index elimination selects the implicit BP or DI base.
+      unsigned Base = MI->implicit_operands().begin()->getReg() == I8086::DI ? 5 : 6;
+      RM = (isInt<8>(Offset) ? 0x40 : 0x80) | Base;
       Encoding.Displacement = MCOperand::createImm(Offset);
     } else {
       // The 8086 uses r/m 4, 5 and 7 for [si], [di] and [bx].
@@ -111,6 +115,23 @@ public:
     return MCOperand::createExpr(Symbol);
   }
 
+  bool PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
+                       const char *ExtraCode, raw_ostream &OS) override {
+    if (ExtraCode && *ExtraCode)
+      return AsmPrinter::PrintAsmOperand(MI, OpNo, ExtraCode, OS);
+    const MachineOperand &MO = MI->getOperand(OpNo);
+    if (MO.isReg())
+      OS << MI->getMF()->getSubtarget().getRegisterInfo()->getRegAsmName(
+          MO.getReg());
+    else if (MO.isImm())
+      OS << MO.getImm();
+    else if (MO.isGlobal())
+      PrintSymbolOperand(MO, OS);
+    else
+      return true;
+    return false;
+  }
+
   void emitInstruction(const MachineInstr *MI) override {
     I8086::Encoding Encoding;
     unsigned Opcode = lowerEncoding(MI, Encoding);
@@ -131,6 +152,10 @@ public:
 unsigned I8086InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   if (MI.isMetaInstruction())
     return 0;
+  if (MI.isInlineAsm())
+    return getInlineAsmLength(MI.getOperand(0).getSymbolName(),
+                              MI.getMF()->getTarget().getMCAsmInfo(),
+                              &MI.getMF()->getSubtarget());
   I8086::Encoding Encoding;
   unsigned Opcode = lowerEncoding(&MI, Encoding);
   return Encoding.size(*I8086::lookupForm(Opcode));

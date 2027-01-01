@@ -188,8 +188,8 @@ class MoveReg<RegisterClass rc> : Instruction {
 }
 def MOVrr8 : MoveReg<GR8>;
 def MOVrr16 : MoveReg<GR16>;
-// Spill slots are addressed relative to BP in SS. Frame index elimination
-// replaces the slot with a signed displacement.
+// Frame index elimination selects BP or the aligned DI base and replaces
+// the slot with a signed displacement.
 class SpillOp<dag outs, dag ins> : Instruction {
   let Namespace = "I8086";
   let OutOperandList = outs;
