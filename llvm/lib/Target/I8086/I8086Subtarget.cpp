@@ -32,7 +32,8 @@ I8086RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
 
 BitVector I8086RegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   BitVector Reserved(getNumRegs());
-  for (MCRegister Reg : {I8086::SP, I8086::ES, I8086::CS, I8086::SS, I8086::DS})
+  for (MCRegister Reg : {I8086::FLAGS, I8086::SP, I8086::BP, I8086::ES,
+                         I8086::CS, I8086::SS, I8086::DS})
     Reserved.set(Reg);
   return Reserved;
 }
@@ -45,11 +46,20 @@ I8086RegisterInfo::getPointerRegClass(unsigned Kind) const {
 bool I8086RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
                                             int SPAdj, unsigned FIOperandNum,
                                             RegScavenger *RS) const {
-  report_fatal_error("I8086 frame indices are not supported");
+  assert(SPAdj == 0 && "Unexpected stack adjustment");
+  MachineFunction &MF = *II->getParent()->getParent();
+  MachineOperand &MO = II->getOperand(FIOperandNum);
+  int64_t Offset = MF.getFrameInfo().getObjectOffset(MO.getIndex()) -
+                   MF.getSubtarget().getFrameLowering()->getOffsetOfLocalArea();
+  if (!isInt<16>(Offset))
+    report_fatal_error("I8086 stack slot offset out of range");
+  MO.ChangeToImmediate(Offset);
+  return false;
 }
 
 Register I8086RegisterInfo::getFrameRegister(const MachineFunction &MF) const {
-  return I8086::SP;
+  return MF.getSubtarget().getFrameLowering()->hasFP(MF) ? I8086::BP
+                                                         : I8086::SP;
 }
 
 I8086InstrInfo::I8086InstrInfo(const TargetSubtargetInfo &STI,
@@ -61,20 +71,95 @@ void I8086InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                  const DebugLoc &DL, Register DestReg,
                                  Register SrcReg, bool KillSrc,
                                  bool RenamableDest, bool RenamableSrc) const {
-  if (!I8086::GR16RegClass.contains(DestReg, SrcReg))
-    report_fatal_error("I8086 only supports 16-bit register copies");
-  BuildMI(MBB, I, DL, get(I8086::MOVrr16), DestReg)
+  bool IsByte = I8086::GR8RegClass.contains(DestReg, SrcReg);
+  assert((IsByte || I8086::GR16RegClass.contains(DestReg, SrcReg)) &&
+         "Invalid register copy");
+  unsigned Opc = IsByte ? I8086::MOVrr8 : I8086::MOVrr16;
+  BuildMI(MBB, I, DL, get(Opc), DestReg)
       .addReg(SrcReg, getKillRegState(KillSrc));
 }
 
+static MachineMemOperand *getStackMemOperand(MachineFunction &MF, int FI,
+                                             MachineMemOperand::Flags Flags) {
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  return MF.getMachineMemOperand(MachinePointerInfo::getFixedStack(MF, FI),
+                                 Flags, MFI.getObjectSize(FI),
+                                 MFI.getObjectAlign(FI));
+}
+
+void I8086InstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
+                                         MachineBasicBlock::iterator I,
+                                         Register SrcReg, bool IsKill, int FI,
+                                         const TargetRegisterClass *RC,
+                                         Register VReg,
+                                         MachineInstr::MIFlag Flags) const {
+  unsigned Opc =
+      I8086::GR8RegClass.hasSubClassEq(RC) ? I8086::Spill8 : I8086::Spill16;
+  BuildMI(MBB, I, MBB.findDebugLoc(I), get(Opc))
+      .addFrameIndex(FI)
+      .addReg(SrcReg, getKillRegState(IsKill))
+      .addMemOperand(
+          getStackMemOperand(*MBB.getParent(), FI, MachineMemOperand::MOStore))
+      .setMIFlag(Flags);
+}
+
+void I8086InstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
+                                          MachineBasicBlock::iterator I,
+                                          Register DestReg, int FI,
+                                          const TargetRegisterClass *RC,
+                                          Register VReg, unsigned SubReg,
+                                          MachineInstr::MIFlag Flags) const {
+  unsigned Opc =
+      I8086::GR8RegClass.hasSubClassEq(RC) ? I8086::Reload8 : I8086::Reload16;
+  BuildMI(MBB, I, MBB.findDebugLoc(I), get(Opc), DestReg)
+      .addFrameIndex(FI)
+      .addMemOperand(
+          getStackMemOperand(*MBB.getParent(), FI, MachineMemOperand::MOLoad))
+      .setMIFlag(Flags);
+}
+
 I8086FrameLowering::I8086FrameLowering()
-    : TargetFrameLowering(StackGrowsDown, Align(2), -2) {}
+    : TargetFrameLowering(StackGrowsDown, Align(2), -2, Align(2)) {}
+
+bool I8086FrameLowering::hasFPImpl(const MachineFunction &MF) const {
+  return MF.getFrameInfo().hasStackObjects();
+}
 
 void I8086FrameLowering::emitPrologue(MachineFunction &MF,
                                       MachineBasicBlock &MBB) const {
-  if (MF.getFrameInfo().getStackSize() ||
-      MF.getFrameInfo().hasVarSizedObjects())
-    report_fatal_error("I8086 stack frames are not supported");
+  uint64_t Size = MF.getFrameInfo().getStackSize();
+  if (MF.getFrameInfo().hasVarSizedObjects() || Size > 32768)
+    report_fatal_error("unsupported I8086 stack frame");
+  if (!Size)
+    return;
+
+  // BP points at the saved BP, just below the near return address.
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  auto I = MBB.begin();
+  BuildMI(MBB, I, DebugLoc(), TII.get(I8086::PUSH))
+      .addReg(I8086::BP)
+      .setMIFlag(MachineInstr::FrameSetup);
+  BuildMI(MBB, I, DebugLoc(), TII.get(I8086::MOVrr16), I8086::BP)
+      .addReg(I8086::SP)
+      .setMIFlag(MachineInstr::FrameSetup);
+  BuildMI(MBB, I, DebugLoc(),
+          TII.get(isInt<8>(Size) ? I8086::SUBmis : I8086::SUBmi16), I8086::SP)
+      .addReg(I8086::SP)
+      .addImm(Size)
+      .setMIFlag(MachineInstr::FrameSetup);
+}
+
+void I8086FrameLowering::emitEpilogue(MachineFunction &MF,
+                                      MachineBasicBlock &MBB) const {
+  if (!MF.getFrameInfo().getStackSize())
+    return;
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  auto I = MBB.getFirstTerminator();
+  BuildMI(MBB, I, DebugLoc(), TII.get(I8086::MOVrr16), I8086::SP)
+      .addReg(I8086::BP)
+      .setMIFlag(MachineInstr::FrameDestroy);
+  BuildMI(MBB, I, DebugLoc(), TII.get(I8086::POP), I8086::BP)
+      .setMIFlag(MachineInstr::FrameDestroy);
 }
 
 I8086Subtarget::I8086Subtarget(const Triple &TT, StringRef CPU, StringRef FS,

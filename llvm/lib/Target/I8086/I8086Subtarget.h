@@ -48,21 +48,37 @@ public:
                    const DebugLoc &DL, Register DestReg, Register SrcReg,
                    bool KillSrc, bool RenamableDest,
                    bool RenamableSrc) const override;
+  void storeRegToStackSlot(MachineBasicBlock &MBB,
+                           MachineBasicBlock::iterator I, Register SrcReg,
+                           bool IsKill, int FI, const TargetRegisterClass *RC,
+                           Register VReg,
+                           MachineInstr::MIFlag Flags) const override;
+  void loadRegFromStackSlot(MachineBasicBlock &MBB,
+                            MachineBasicBlock::iterator I, Register DestReg,
+                            int FI, const TargetRegisterClass *RC,
+                            Register VReg, unsigned SubReg,
+                            MachineInstr::MIFlag Flags) const override;
 };
 
 class I8086FrameLowering final : public TargetFrameLowering {
-  bool hasFPImpl(const MachineFunction &MF) const override { return false; }
+  bool hasFPImpl(const MachineFunction &MF) const override;
 
 public:
   I8086FrameLowering();
   void emitPrologue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
-  void emitEpilogue(MachineFunction &MF,
-                    MachineBasicBlock &MBB) const override {}
+  void emitEpilogue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
 };
 
 class I8086TargetLowering final : public TargetLowering {
 public:
   I8086TargetLowering(const TargetMachine &TM, const TargetSubtargetInfo &STI);
+  MVT getScalarShiftAmountTy(const DataLayout &DL, EVT VT) const override {
+    return MVT::i8;
+  }
+  bool isOffsetFoldingLegal(const GlobalAddressSDNode *GA) const override {
+    return true;
+  }
+  SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
   SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,
                                bool IsVarArg,
                                const SmallVectorImpl<ISD::InputArg> &Ins,

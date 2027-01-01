@@ -60,16 +60,75 @@ class I8086DAGToDAGISel final : public SelectionDAGISel {
 public:
   using SelectionDAGISel::SelectionDAGISel;
 
+  void selectMulDiv(SDNode *N, unsigned ByteOpcode, unsigned WordOpcode);
   void Select(SDNode *N) override {
     if (N->isMachineOpcode()) {
       N->setNodeId(-1);
       return;
     }
-    SelectCode(N);
+    switch (N->getOpcode()) {
+    case ISD::GlobalAddress: {
+      auto *GA = cast<GlobalAddressSDNode>(N);
+      SDLoc DL(N);
+      SDValue Addr = CurDAG->getTargetGlobalAddress(GA->getGlobal(), DL,
+                                                    MVT::i16, GA->getOffset());
+      CurDAG->SelectNodeTo(N, I8086::MOVri16, MVT::i16, Addr);
+      return;
+    }
+    case ISD::UMUL_LOHI:
+      return selectMulDiv(N, I8086::MULb, I8086::MULw);
+    case ISD::SMUL_LOHI:
+      return selectMulDiv(N, I8086::IMULb, I8086::IMULw);
+    case ISD::UDIVREM:
+      return selectMulDiv(N, I8086::DIVb, I8086::DIVw);
+    case ISD::SDIVREM:
+      return selectMulDiv(N, I8086::IDIVb, I8086::IDIVw);
+    default:
+      SelectCode(N);
+    }
   }
 
 #include "I8086GenDAGISel.inc"
 };
+
+void I8086DAGToDAGISel::selectMulDiv(SDNode *N, unsigned ByteOpcode,
+                                     unsigned WordOpcode) {
+  SDLoc DL(N);
+  EVT VT = N->getValueType(0);
+  bool IsByte = VT == MVT::i8;
+  Register Low = IsByte ? I8086::AL : I8086::AX;
+  Register High = IsByte ? I8086::AH : I8086::DX;
+  SDValue Entry = CurDAG->getEntryNode();
+  SDValue Glue =
+      CurDAG->getCopyToReg(Entry, DL, Low, N->getOperand(0), SDValue())
+          .getValue(1);
+
+  // The dividend must be extended to AH:AL or DX:AX before division.
+  if (N->getOpcode() == ISD::SDIVREM) {
+    Glue = SDValue(CurDAG->getMachineNode(IsByte ? I8086::CBW : I8086::CWD, DL,
+                                          MVT::Glue, Glue),
+                   0);
+  } else if (N->getOpcode() == ISD::UDIVREM) {
+    SDValue Zero(CurDAG->getMachineNode(IsByte ? I8086::MOVri8 : I8086::MOVri16,
+                                        DL, VT,
+                                        CurDAG->getTargetConstant(0, DL, VT)),
+                 0);
+    Glue = CurDAG->getCopyToReg(Entry, DL, High, Zero, Glue).getValue(1);
+  }
+
+  unsigned Opcode = IsByte ? ByteOpcode : WordOpcode;
+  Glue = SDValue(
+      CurDAG->getMachineNode(Opcode, DL, MVT::Glue, N->getOperand(1), Glue), 0);
+  for (unsigned I = 0; I != 2; ++I) {
+    if (N->hasAnyUseOfValue(I)) {
+      SDValue Result =
+          CurDAG->getCopyFromReg(Entry, DL, I ? High : Low, VT, Glue);
+      Glue = Result.getValue(2);
+      ReplaceUses(SDValue(N, I), Result);
+    }
+  }
+  CurDAG->RemoveDeadNode(N);
+}
 
 class I8086DAGToDAGISelLegacy final : public SelectionDAGISelLegacy {
 public:
