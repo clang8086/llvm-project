@@ -10,6 +10,8 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/RuntimeLibcallUtil.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -27,6 +29,24 @@ I8086TargetLowering::I8086TargetLowering(const TargetMachine &TM,
   setStackPointerRegisterToSaveRestore(I8086::SP);
   setPrefFunctionAlignment(Align(1));
   setBooleanContents(ZeroOrOneBooleanContent);
+  for (MVT VT : {MVT::i8, MVT::i16}) {
+    setOperationAction({ISD::BR_CC, ISD::SETCC, ISD::SELECT_CC}, VT, Custom);
+    setOperationAction(ISD::SELECT, VT, Expand);
+  }
+  setOperationAction(ISD::BRCOND, MVT::Other, Expand);
+  setOperationAction(ISD::BR_JT, MVT::Other, Expand);
+  setOperationAction({ISD::ADDC, ISD::ADDE, ISD::SUBC, ISD::SUBE}, MVT::i16,
+                     Legal);
+  for (MVT VT : {MVT::i32, MVT::i64}) {
+    // Prefer the runtime over the type legalizer's inline partial products.
+    setOperationAction(ISD::MUL, VT, Custom);
+    setOperationAction(ISD::CTPOP, VT, LibCall);
+  }
+  for (MVT VT : {MVT::i8, MVT::i16})
+    setOperationAction({ISD::CTPOP, ISD::CTTZ, ISD::CTLZ, ISD::BSWAP}, VT,
+                       Expand);
+  setOperationAction({ISD::SHL_PARTS, ISD::SRL_PARTS, ISD::SRA_PARTS}, MVT::i16,
+                     Expand);
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i8, Custom);
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i1, Expand);
   // Use the two-result instructions even when only one result is needed.
@@ -50,8 +70,132 @@ I8086TargetLowering::I8086TargetLowering(const TargetMachine &TM,
   setMaxAtomicSizeInBitsSupported(0);
 }
 
+TargetLowering::ShiftLegalizationStrategy
+I8086TargetLowering::preferredShiftLegalizationStrategy(
+    SelectionDAG &DAG, SDNode *N, unsigned ExpansionFactor) const {
+  if (N->getValueType(0) == MVT::i32 || N->getValueType(0) == MVT::i64)
+    return ShiftLegalizationStrategy::LowerToLibcall;
+  return TargetLowering::preferredShiftLegalizationStrategy(DAG, N,
+                                                            ExpansionFactor);
+}
+
+void I8086TargetLowering::ReplaceNodeResults(SDNode *N,
+                                             SmallVectorImpl<SDValue> &Results,
+                                             SelectionDAG &DAG) const {
+  assert(N->getOpcode() == ISD::MUL && "Unexpected custom result");
+  EVT VT = N->getValueType(0);
+  auto Impl = DAG.getLibcalls().getLibcallImpl(RTLIB::getMUL(VT));
+  if (Impl == RTLIB::Unsupported)
+    return;
+  SDValue Args[] = {N->getOperand(0), N->getOperand(1)};
+  MakeLibCallOptions Options;
+  Results.push_back(makeLibCall(DAG, Impl, VT, Args, Options, SDLoc(N)).first);
+}
+
+static unsigned branchOpcode(ISD::CondCode CC) {
+  switch (CC) {
+  case ISD::SETEQ:
+    return I8086::JE;
+  case ISD::SETNE:
+    return I8086::JNE;
+  case ISD::SETLT:
+    return I8086::JL;
+  case ISD::SETLE:
+    return I8086::JLE;
+  case ISD::SETGT:
+    return I8086::JG;
+  case ISD::SETGE:
+    return I8086::JGE;
+  case ISD::SETULT:
+    return I8086::JB;
+  case ISD::SETULE:
+    return I8086::JBE;
+  case ISD::SETUGT:
+    return I8086::JA;
+  case ISD::SETUGE:
+    return I8086::JAE;
+  default:
+    llvm_unreachable("Unexpected integer comparison");
+  }
+}
+
+static SDValue lowerComparison(SDValue Op, SelectionDAG &DAG) {
+  SDLoc DL(Op);
+  bool IsBranch = Op.getOpcode() == ISD::BR_CC;
+  bool IsSelect = Op.getOpcode() == ISD::SELECT_CC;
+  SDValue LHS = Op.getOperand(IsBranch ? 2 : 0);
+  SDValue RHS = Op.getOperand(IsBranch ? 3 : 1);
+  unsigned CCIndex = IsBranch ? 1 : (IsSelect ? 4 : 2);
+  auto CC = cast<CondCodeSDNode>(Op.getOperand(CCIndex))->get();
+  unsigned Opc = branchOpcode(CC);
+  SDValue Glue;
+  if (isNullConstant(RHS)) {
+    // TEST clears CF and OF. Fold a masked zero test into the instruction,
+    // or test a value against itself without changing it.
+    SDValue Mask = LHS.getOpcode() == ISD::TRUNCATE ? LHS.getOperand(0) : LHS;
+    if (Mask.getOpcode() == ISD::AND) {
+      EVT VT = LHS.getValueType();
+      LHS = DAG.getZExtOrTrunc(Mask.getOperand(0), DL, VT);
+      RHS = DAG.getZExtOrTrunc(Mask.getOperand(1), DL, VT);
+    } else {
+      RHS = LHS;
+    }
+    Glue = DAG.getNode(I8086ISD::TEST, DL, MVT::Glue, LHS, RHS);
+    if (CC == ISD::SETLT)
+      Opc = I8086::JS;
+    else if (CC == ISD::SETGE)
+      Opc = I8086::JNS;
+  } else {
+    Glue = DAG.getNode(I8086ISD::CMP, DL, MVT::Glue, LHS, RHS);
+  }
+  SDValue Cond = DAG.getTargetConstant(Opc, DL, MVT::i16);
+  if (IsBranch)
+    return DAG.getNode(I8086ISD::BR_CC, DL, MVT::Other, Op.getOperand(0),
+                       Op.getOperand(4), Cond, Glue);
+  EVT VT = Op.getValueType();
+  SDValue True = IsSelect ? Op.getOperand(2) : DAG.getConstant(1, DL, VT);
+  SDValue False = IsSelect ? Op.getOperand(3) : DAG.getConstant(0, DL, VT);
+  return DAG.getNode(I8086ISD::SELECT_CC, DL, VT, True, False, Cond, Glue);
+}
+
+MachineBasicBlock *
+I8086TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
+                                                 MachineBasicBlock *MBB) const {
+  assert(
+      (MI.getOpcode() == I8086::Select8 || MI.getOpcode() == I8086::Select16) &&
+      "Expected select");
+  MachineFunction &MF = *MBB->getParent();
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  const BasicBlock *BB = MBB->getBasicBlock();
+  // The true edge jumps to the join, while the false edge falls through.
+  // PHI elimination inserts the copies needed on each path.
+  auto *FalseBB = MF.CreateMachineBasicBlock(BB);
+  auto *JoinBB = MF.CreateMachineBasicBlock(BB);
+  auto Next = std::next(MBB->getIterator());
+  MF.insert(Next, FalseBB);
+  MF.insert(Next, JoinBB);
+  JoinBB->splice(JoinBB->begin(), MBB, std::next(MI.getIterator()), MBB->end());
+  JoinBB->transferSuccessorsAndUpdatePHIs(MBB);
+  MBB->addSuccessor(FalseBB);
+  MBB->addSuccessor(JoinBB);
+  FalseBB->addSuccessor(JoinBB);
+  const DebugLoc &DL = MI.getDebugLoc();
+  BuildMI(MBB, DL, TII.get(MI.getOperand(3).getImm())).addMBB(JoinBB);
+  BuildMI(*JoinBB, JoinBB->begin(), DL, TII.get(TargetOpcode::PHI),
+          MI.getOperand(0).getReg())
+      .addReg(MI.getOperand(1).getReg())
+      .addMBB(MBB)
+      .addReg(MI.getOperand(2).getReg())
+      .addMBB(FalseBB);
+  MI.eraseFromParent();
+  return JoinBB;
+}
+
 SDValue I8086TargetLowering::LowerOperation(SDValue Op,
                                             SelectionDAG &DAG) const {
+  if (Op.getOpcode() == ISD::BR_CC || Op.getOpcode() == ISD::SETCC ||
+      Op.getOpcode() == ISD::SELECT_CC)
+    return lowerComparison(Op, DAG);
   if (Op.getOpcode() == ISD::FRAMEADDR || Op.getOpcode() == ISD::RETURNADDR) {
     MachineFrameInfo &MFI = DAG.getMachineFunction().getFrameInfo();
     if (Op.getConstantOperandVal(0) != 0)

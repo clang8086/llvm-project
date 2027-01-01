@@ -2700,6 +2700,13 @@ def __mips16_unorddf2 : RuntimeLibcallImpl<UO_F64>;
 def __mips16_unordsf2 : RuntimeLibcallImpl<UO_F32>;
 
 //===----------------------------------------------------------------------===//
+// I8086 Runtime Libcalls
+//===----------------------------------------------------------------------===//
+
+def isI8086 : RuntimeLibcallPredicate<"TT.getArch() == Triple::i8086">;
+def I8086SystemLibrary : SystemRuntimeLibrary<isI8086, (add DefaultLibcallImpls32)>;
+
+//===----------------------------------------------------------------------===//
 // MSP430 Runtime Libcalls
 //===----------------------------------------------------------------------===//
 

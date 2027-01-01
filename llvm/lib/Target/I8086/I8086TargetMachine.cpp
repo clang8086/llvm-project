@@ -9,7 +9,9 @@
 #include "I8086Subtarget.h"
 #include "TargetInfo/I8086TargetInfo.h"
 #include "llvm/CodeGen/AsmPrinterAnalysis.h"
+#include "llvm/CodeGen/BranchRelaxation.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
+#include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
@@ -80,10 +82,29 @@ public:
       return;
     }
     switch (N->getOpcode()) {
+    case I8086ISD::BR_CC: {
+      unsigned Opc = N->getConstantOperandVal(2);
+      CurDAG->SelectNodeTo(N, Opc, MVT::Other, N->getOperand(1),
+                           N->getOperand(0), N->getOperand(3));
+      return;
+    }
     case ISD::FrameIndex: {
       int FI = cast<FrameIndexSDNode>(N)->getIndex();
       SDValue Slot = CurDAG->getTargetFrameIndex(FI, MVT::i16);
       CurDAG->SelectNodeTo(N, I8086::LEA, MVT::i16, Slot);
+      return;
+    }
+    case ISD::JumpTable: {
+      SDValue Table = CurDAG->getTargetJumpTable(
+          cast<JumpTableSDNode>(N)->getIndex(), MVT::i16);
+      CurDAG->SelectNodeTo(N, I8086::MOVri16, MVT::i16, Table);
+      return;
+    }
+    case ISD::BlockAddress: {
+      auto *BA = cast<BlockAddressSDNode>(N);
+      SDValue Addr = CurDAG->getTargetBlockAddress(BA->getBlockAddress(),
+                                                   MVT::i16, BA->getOffset());
+      CurDAG->SelectNodeTo(N, I8086::MOVri16, MVT::i16, Addr);
       return;
     }
     case ISD::GlobalAddress: {
@@ -160,6 +181,7 @@ public:
 class I8086PassConfig final : public TargetPassConfig {
 public:
   using TargetPassConfig::TargetPassConfig;
+  void addPreEmitPass() override { addPass(&BranchRelaxationPassID); }
   bool addInstSelector() override {
     addPass(new I8086DAGToDAGISelLegacy(getTM<I8086TargetMachine>(),
                                         getOptLevel()));
@@ -215,6 +237,9 @@ public:
   Error addInstSelector(PassManagerWrapper &PMW) const {
     addMachineFunctionPass(I8086ISelPass(TM, getOptLevel()), PMW);
     return Error::success();
+  }
+  void addPreEmitPass(PassManagerWrapper &PMW) const {
+    addMachineFunctionPass(BranchRelaxationPass(), PMW);
   }
   void addAsmPrinterBegin(PassManagerWrapper &PMW) const {
     addModulePass(I8086AsmPrinterBeginPass(), PMW, /*Force=*/true);

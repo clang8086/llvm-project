@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "I8086Subtarget.h"
+#include "MCTargetDesc/I8086Codec.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -39,8 +40,8 @@ I8086RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
 
 BitVector I8086RegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   BitVector Reserved(getNumRegs());
-  for (MCRegister Reg : {I8086::FLAGS, I8086::SP, I8086::BP, I8086::ES,
-                         I8086::CS, I8086::SS, I8086::DS})
+  for (MCRegister Reg : {I8086::FLAGS, I8086::CF, I8086::SP, I8086::BP,
+                         I8086::ES, I8086::CS, I8086::SS, I8086::DS})
     Reserved.set(Reg);
   return Reserved;
 }
@@ -76,6 +77,90 @@ I8086InstrInfo::I8086InstrInfo(const TargetSubtargetInfo &STI,
                                const I8086RegisterInfo &RI)
     : I8086GenInstrInfo(STI, RI, I8086::ADJCALLSTACKDOWN,
                         I8086::ADJCALLSTACKUP) {}
+
+bool I8086InstrInfo::isBranchOffsetInRange(unsigned Opcode,
+                                           int64_t Offset) const {
+  // The displacement is relative to the instruction following the Jcc.
+  return Opcode == I8086::JMP || isInt<8>(Offset - 2);
+}
+
+MachineBasicBlock *
+I8086InstrInfo::getBranchDestBlock(const MachineInstr &MI) const {
+  return MI.getOperand(0).getMBB();
+}
+
+bool I8086InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
+                                   MachineBasicBlock *&TBB,
+                                   MachineBasicBlock *&FBB,
+                                   SmallVectorImpl<MachineOperand> &Cond,
+                                   bool AllowModify) const {
+  auto I = MBB.getFirstTerminator();
+  if (I == MBB.end())
+    return false;
+  if (I->isConditionalBranch()) {
+    TBB = getBranchDestBlock(*I);
+    Cond.push_back(MachineOperand::CreateImm(I->getOpcode()));
+    I = std::next(I);
+    while (I != MBB.end() && I->isDebugInstr())
+      ++I;
+    if (I == MBB.end())
+      return false;
+  }
+  if (!I->isUnconditionalBranch() || I->isIndirectBranch() ||
+      I != MBB.getLastNonDebugInstr())
+    return true;
+  MachineBasicBlock *Dest = getBranchDestBlock(*I);
+  if (AllowModify && MBB.isLayoutSuccessor(Dest))
+    I->eraseFromParent();
+  else if (Cond.empty())
+    TBB = Dest;
+  else
+    FBB = Dest;
+  return false;
+}
+
+unsigned I8086InstrInfo::insertBranch(
+    MachineBasicBlock &MBB, MachineBasicBlock *TBB, MachineBasicBlock *FBB,
+    ArrayRef<MachineOperand> Cond, const DebugLoc &DL, int *BytesAdded) const {
+  assert(TBB && Cond.size() <= 1 && "Invalid branch");
+  unsigned Opc = Cond.empty() ? I8086::JMP : Cond[0].getImm();
+  BuildMI(&MBB, DL, get(Opc)).addMBB(TBB);
+  if (FBB)
+    BuildMI(&MBB, DL, get(I8086::JMP)).addMBB(FBB);
+  if (BytesAdded)
+    *BytesAdded = (Cond.empty() ? 3 : 2) + (FBB ? 3 : 0);
+  return FBB ? 2 : 1;
+}
+
+unsigned I8086InstrInfo::removeBranch(MachineBasicBlock &MBB,
+                                      int *BytesRemoved) const {
+  unsigned Count = 0;
+  if (BytesRemoved)
+    *BytesRemoved = 0;
+  while (!MBB.empty()) {
+    auto I = MBB.getLastNonDebugInstr();
+    if (I == MBB.end() || !I->isBranch() || I->isIndirectBranch())
+      break;
+    if (BytesRemoved)
+      *BytesRemoved += getInstSizeInBytes(*I);
+    I->eraseFromParent();
+    ++Count;
+  }
+  return Count;
+}
+
+bool I8086InstrInfo::reverseBranchCondition(
+    SmallVectorImpl<MachineOperand> &Cond) const {
+  // Each pair of 8086 conditional jump encodings differs in the low bit.
+  unsigned Opposite = I8086::lookupForm(Cond[0].getImm())->Byte ^ 1;
+  for (const I8086::Form &F : I8086::forms()) {
+    if (F.Byte == Opposite && F.A == I8086::Rel8) {
+      Cond[0].setImm(F.ID);
+      return false;
+    }
+  }
+  return true;
+}
 
 void I8086InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                  MachineBasicBlock::iterator I,

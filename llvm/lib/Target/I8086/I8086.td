@@ -44,6 +44,8 @@ def BP : Reg<"bp", 5>;
 def SI : Reg<"si", 6>;
 def DI : Reg<"di", 7>;
 
+// CF is independent of the other arithmetic flags: INC and DEC preserve it.
+def CF : Register<"cf"> { let Namespace = "I8086"; }
 def FLAGS : Register<"flags"> { let Namespace = "I8086"; }
 
 def ES : Reg<"es", 0>;
@@ -99,7 +101,7 @@ class TwoAddr<string n, int op, string lhs, string rhs, int ext, RegisterClass r
     : Form<n, op, lhs, rhs, ext> {
   let OutOperandList = (outs rc:$dst);
   let Constraints = "$src = $dst";
-  let Defs = [FLAGS];
+  let Defs = [FLAGS, CF];
 }
 
 class ALUOp<string n, int op, string lhs, string rhs, int ext,
@@ -123,22 +125,42 @@ multiclass ALU<string n, int g, SDPatternOperator node> : ALUForms<n, g> {
   def mis  : ALUOp<n, 0x83, "RM16", "Signed8", g, GR16, i16imm,
                    (node GR16:$src, sext8imm:$rhs)>;
 }
-multiclass MCALU<string n, int g> : ALUForms<n, g> {
-  def rm8  : Form<n, !mul(g, 8), "RM8", "R8">;
-  def rm16 : Form<n, !add(!mul(g, 8), 1), "RM16", "R16">;
-  def mi8  : Form<n, 0x80, "RM8", "I8", g>;
-  def mi16 : Form<n, 0x81, "RM16", "I16", g>;
-  def mis  : Form<n, 0x83, "RM16", "Signed8", g>;
-}
-
 defm ADD : ALU<"add", 0, add>;
 defm OR  : ALU<"or", 1, or>;
-defm ADC : MCALU<"adc", 2>;
-defm SBB : MCALU<"sbb", 3>;
+let Uses = [CF] in {
+  defm ADC : ALU<"adc", 2, adde>;
+  defm SBB : ALU<"sbb", 3, sube>;
+}
 defm AND : ALU<"and", 4, and>;
 defm SUB : ALU<"sub", 5, sub>;
 defm XOR : ALU<"xor", 6, xor>;
-defm CMP : MCALU<"cmp", 7>;
+// The type legalizer uses the glued variants for multiword arithmetic.
+def : Pat<(addc GR16:$a, GR16:$b), (ADDrm16 GR16:$a, GR16:$b)>;
+def : Pat<(subc GR16:$a, GR16:$b), (SUBrm16 GR16:$a, GR16:$b)>;
+
+def I8086cmp : SDNode<"I8086ISD::CMP", SDTypeProfile<0, 2, [SDTCisSameAs<0, 1>]>,
+                      [SDNPOutGlue]>;
+def I8086test : SDNode<"I8086ISD::TEST", SDTypeProfile<0, 2, [SDTCisSameAs<0, 1>]>,
+                       [SDNPOutGlue, SDNPCommutative]>;
+
+class Compare<string n, int op, string lhs, string rhs, int ext,
+              RegisterClass rc, DAGOperand operand, dag operation>
+    : Form<n, op, lhs, rhs, ext> {
+  let InOperandList = (ins rc:$src, operand:$rhs);
+  let Defs = [FLAGS, CF];
+  let Pattern = [operation];
+}
+defm CMP : ALUForms<"cmp", 7>;
+def CMPrm8 : Compare<"cmp", 0x38, "RM8", "R8", 8, GR8, GR8,
+                     (I8086cmp GR8:$src, GR8:$rhs)>;
+def CMPrm16 : Compare<"cmp", 0x39, "RM16", "R16", 8, GR16, GR16,
+                      (I8086cmp GR16:$src, GR16:$rhs)>;
+def CMPmi8 : Compare<"cmp", 0x80, "RM8", "I8", 7, GR8, i8imm,
+                     (I8086cmp GR8:$src, imm:$rhs)>;
+def CMPmi16 : Compare<"cmp", 0x81, "RM16", "I16", 7, GR16, i16imm,
+                      (I8086cmp GR16:$src, imm:$rhs)>;
+def CMPmis : Compare<"cmp", 0x83, "RM16", "Signed8", 7, GR16, i16imm,
+                     (I8086cmp GR16:$src, sext8imm:$rhs)>;
 
 class Load<int op, string lhs, string rhs, RegisterClass rc>
     : Form<"mov", op, lhs, rhs> {
@@ -210,12 +232,16 @@ def MOVri8 : MoveImm<0xb0, "Op8", "I8", GR8, i8imm>;
 def MOVri16 : MoveImm<0xb8, "Op16", "I16", GR16, i16imm>;
 def MOVmi8 : Form<"mov", 0xc6, "RM8", "I8", 0>;
 def MOVmi16 : Form<"mov", 0xc7, "RM16", "I16", 0>;
-def TEST8 : Form<"test", 0x84, "RM8", "R8">;
-def TEST16 : Form<"test", 0x85, "RM16", "R16">;
+def TEST8 : Compare<"test", 0x84, "RM8", "R8", 8, GR8, GR8,
+                    (I8086test GR8:$src, GR8:$rhs)>;
+def TEST16 : Compare<"test", 0x85, "RM16", "R16", 8, GR16, GR16,
+                     (I8086test GR16:$src, GR16:$rhs)>;
 def TESTai8 : Form<"test", 0xa8, "Acc8", "I8">;
 def TESTai16 : Form<"test", 0xa9, "Acc16", "I16">;
-def TESTmi8 : Form<"test", 0xf6, "RM8", "I8", 0>;
-def TESTmi16 : Form<"test", 0xf7, "RM16", "I16", 0>;
+def TESTmi8 : Compare<"test", 0xf6, "RM8", "I8", 0, GR8, i8imm,
+                      (I8086test GR8:$src, imm:$rhs)>;
+def TESTmi16 : Compare<"test", 0xf7, "RM16", "I16", 0, GR16, i16imm,
+                       (I8086test GR16:$src, imm:$rhs)>;
 def XCHG8 : Form<"xchg", 0x86, "RM8", "R8">;
 def XCHG16 : Form<"xchg", 0x87, "RM16", "R16">;
 def XCHGa : Form<"xchg", 0x90, "Acc16", "Op16">;
@@ -227,8 +253,14 @@ def LEA : Form<"lea", 0x8d, "R16", "Mem"> {
 def LES : Form<"les", 0xc4, "R16", "Mem">;
 def LDS : Form<"lds", 0xc5, "R16", "Mem">;
 
-def INC : Form<"inc", 0x40, "Op16">;
-def DEC : Form<"dec", 0x48, "Op16">;
+class IncDec<string n, int op, string lhs, int ext, RegisterClass rc, dag operation>
+    : TwoAddr<n, op, lhs, "None", ext, rc> {
+  let InOperandList = (ins rc:$src);
+  let Defs = [FLAGS];
+  let Pattern = [(set rc:$dst, operation)];
+}
+def INC : IncDec<"inc", 0x40, "Op16", 8, GR16, (add GR16:$src, 1)>;
+def DEC : IncDec<"dec", 0x48, "Op16", 8, GR16, (add GR16:$src, -1)>;
 def I8086push : SDNode<"I8086ISD::PUSH", SDTypeProfile<0, 1, [SDTCisVT<0, i16>]>,
                        [SDNPHasChain, SDNPMayStore]>;
 let Uses = [SP], Defs = [SP] in {
@@ -247,12 +279,10 @@ def PUSHs : Form<"push", 0x06, "OpSeg">;
 def POPs : Form<"pop", 0x07, "OpSeg">;
 def PUSHm : Form<"push", 0xff, "RM16", "None", 6>;
 def POPm : Form<"pop", 0x8f, "RM16", "None", 0>;
-multiclass Unary<string n, int g, int op = 0xf6> {
-  def b : Form<n, op, "RM8", "None", g>;
-  def w : Form<n, !add(op, 1), "RM16", "None", g>;
-}
-defm INC : Unary<"inc", 0, 0xfe>;
-defm DEC : Unary<"dec", 1, 0xfe>;
+def INCb : IncDec<"inc", 0xfe, "RM8", 0, GR8, (add GR8:$src, 1)>;
+def DECb : IncDec<"dec", 0xfe, "RM8", 1, GR8, (add GR8:$src, -1)>;
+def INCw : Form<"inc", 0xff, "RM16", "None", 0>;
+def DECw : Form<"dec", 0xff, "RM16", "None", 1>;
 class UnaryOp<string n, int op, string lhs, int ext, RegisterClass rc,
               SDPatternOperator node>
     : TwoAddr<n, op, lhs, "None", ext, rc> {
@@ -271,12 +301,12 @@ multiclass MulDiv<string n, int g, bit divide> {
   def b : Form<n, 0xf6, "RM8", "None", g> {
     let InOperandList = (ins GR8:$src);
     let Uses = !if(divide, [AX], [AL]);
-    let Defs = [AL, AH, FLAGS];
+    let Defs = [AL, AH, FLAGS, CF];
   }
   def w : Form<n, 0xf7, "RM16", "None", g> {
     let InOperandList = (ins GR16:$src);
     let Uses = !if(divide, [AX, DX], [AX]);
-    let Defs = [AX, DX, FLAGS];
+    let Defs = [AX, DX, FLAGS, CF];
   }
 }
 defm MUL : MulDiv<"mul", 4, 0>;
@@ -284,11 +314,17 @@ defm IMUL : MulDiv<"imul", 5, 0>;
 defm DIV : MulDiv<"div", 6, 1>;
 defm IDIV : MulDiv<"idiv", 7, 1>;
 
-multiclass Shift<string n, int g> {
-  def b1 : Form<n, 0xd0, "RM8", "One", g>;
-  def w1 : Form<n, 0xd1, "RM16", "One", g>;
-  def bc : Form<n, 0xd2, "RM8", "Count", g>;
-  def wc : Form<n, 0xd3, "RM16", "Count", g>;
+multiclass ShiftThroughCarry<string n, int g> {
+  let Defs = [FLAGS, CF] in {
+    let Uses = [CF] in {
+      def b1 : Form<n, 0xd0, "RM8", "One", g>;
+      def w1 : Form<n, 0xd1, "RM16", "One", g>;
+    }
+    let Uses = [CF, CL] in {
+      def bc : Form<n, 0xd2, "RM8", "Count", g>;
+      def wc : Form<n, 0xd3, "RM16", "Count", g>;
+    }
+  }
 }
 class ShiftOp<string n, int op, string lhs, int ext, RegisterClass rc,
               SDPatternOperator node, bit one>
@@ -306,8 +342,8 @@ multiclass ShiftALU<string n, int g, SDPatternOperator node> {
 }
 defm ROL : ShiftALU<"rol", 0, rotl>;
 defm ROR : ShiftALU<"ror", 1, rotr>;
-defm RCL : Shift<"rcl", 2>;
-defm RCR : Shift<"rcr", 3>;
+defm RCL : ShiftThroughCarry<"rcl", 2>;
+defm RCR : ShiftThroughCarry<"rcr", 3>;
 defm SHL : ShiftALU<"shl", 4, shl>;
 defm SHR : ShiftALU<"shr", 5, srl>;
 defm SAR : ShiftALU<"sar", 7, sra>;
@@ -335,34 +371,68 @@ let isCall = 1, Uses = [SP], Defs = [FLAGS] in {
 }
 def : Pat<(I8086call tglobaladdr:$callee), (CALL tglobaladdr:$callee)>;
 def : Pat<(I8086call texternalsym:$callee), (CALL texternalsym:$callee)>;
-def JMP : Form<"jmp", 0xe9, "Rel16">;
+def brtarget : Operand<OtherVT>;
+let isBranch = 1, isTerminator = 1, isBarrier = 1 in {
+  def JMP : Form<"jmp", 0xe9, "Rel16"> {
+    let InOperandList = (ins brtarget:$target);
+    let Pattern = [(br bb:$target)];
+  }
+  def JMPm : Form<"jmp", 0xff, "RM16", "None", 4> {
+    let InOperandList = (ins GR16:$target);
+    let Pattern = [(brind GR16:$target)];
+    let isIndirectBranch = 1;
+  }
+}
 def JMPs : Form<"jmp", 0xeb, "Rel8">;
 def CALLf : Form<"call", 0x9a, "FarPtr">;
 def JMPf : Form<"jmp", 0xea, "FarPtr">;
 def CALLfm : Form<"call", 0xff, "FarMem", "None", 3>;
-def JMPm : Form<"jmp", 0xff, "RM16", "None", 4>;
 def JMPfm : Form<"jmp", 0xff, "FarMem", "None", 5>;
 def RETi : Form<"ret", 0xc2, "I16">;
 def RETFi : Form<"retf", 0xca, "I16">;
 def INT : Form<"int", 0xcd, "I8">;
 def AAM : Form<"aam", 0xd4, "Ten">;
 def AAD : Form<"aad", 0xd5, "Ten">;
-def JO : Form<"jo", 0x70, "Rel8">;
-def JNO : Form<"jno", 0x71, "Rel8">;
-def JB : Form<"jb", 0x72, "Rel8">;
-def JAE : Form<"jae", 0x73, "Rel8">;
-def JE : Form<"je", 0x74, "Rel8">;
-def JNE : Form<"jne", 0x75, "Rel8">;
-def JBE : Form<"jbe", 0x76, "Rel8">;
-def JA : Form<"ja", 0x77, "Rel8">;
-def JS : Form<"js", 0x78, "Rel8">;
-def JNS : Form<"jns", 0x79, "Rel8">;
-def JP : Form<"jp", 0x7a, "Rel8">;
-def JNP : Form<"jnp", 0x7b, "Rel8">;
-def JL : Form<"jl", 0x7c, "Rel8">;
-def JGE : Form<"jge", 0x7d, "Rel8">;
-def JLE : Form<"jle", 0x7e, "Rel8">;
-def JG : Form<"jg", 0x7f, "Rel8">;
+class CondBranch<string n, int op, list<Register> flags>
+    : Form<n, op, "Rel8"> {
+  let InOperandList = (ins brtarget:$target);
+  let isBranch = 1;
+  let isTerminator = 1;
+  let Uses = flags;
+}
+def JO  : CondBranch<"jo",  0x70, [FLAGS]>;
+def JNO : CondBranch<"jno", 0x71, [FLAGS]>;
+def JB  : CondBranch<"jb",  0x72, [CF]>;
+def JAE : CondBranch<"jae", 0x73, [CF]>;
+def JE  : CondBranch<"je",  0x74, [FLAGS]>;
+def JNE : CondBranch<"jne", 0x75, [FLAGS]>;
+def JBE : CondBranch<"jbe", 0x76, [CF, FLAGS]>;
+def JA  : CondBranch<"ja",  0x77, [CF, FLAGS]>;
+def JS  : CondBranch<"js",  0x78, [FLAGS]>;
+def JNS : CondBranch<"jns", 0x79, [FLAGS]>;
+def JP  : CondBranch<"jp",  0x7a, [FLAGS]>;
+def JNP : CondBranch<"jnp", 0x7b, [FLAGS]>;
+def JL  : CondBranch<"jl",  0x7c, [FLAGS]>;
+def JGE : CondBranch<"jge", 0x7d, [FLAGS]>;
+def JLE : CondBranch<"jle", 0x7e, [FLAGS]>;
+def JG  : CondBranch<"jg",  0x7f, [FLAGS]>;
+
+def I8086select : SDNode<"I8086ISD::SELECT_CC",
+    SDTypeProfile<1, 3, [SDTCisSameAs<0, 1>, SDTCisSameAs<0, 2>, SDTCisVT<3, i16>]>,
+    [SDNPInGlue]>;
+class SelectOp<RegisterClass rc> : Instruction {
+  let Namespace = "I8086";
+  let OutOperandList = (outs rc:$dst);
+  let InOperandList = (ins rc:$true, rc:$false, i16imm:$cc);
+  let Pattern = [(set rc:$dst, (I8086select rc:$true, rc:$false, timm:$cc))];
+  let Uses = [FLAGS, CF];
+  let usesCustomInserter = 1;
+  let isPseudo = 1;
+  let isCodeGenOnly = 1;
+}
+def Select8 : SelectOp<GR8>;
+def Select16 : SelectOp<GR16>;
+
 def LOOPNE : Form<"loopne", 0xe0, "Rel8">;
 def LOOPE : Form<"loope", 0xe1, "Rel8">;
 def LOOP : Form<"loop", 0xe2, "Rel8">;
@@ -411,7 +481,7 @@ class CallFrame<dag pattern> : Instruction {
   let InOperandList = (ins i16imm:$size, i16imm:$extra);
   let Pattern = [pattern];
   let Uses = [SP];
-  let Defs = [SP, FLAGS];
+  let Defs = [SP, FLAGS, CF];
   let isPseudo = 1;
   let isCodeGenOnly = 1;
 }
@@ -434,9 +504,11 @@ def IRET : Form<"iret", 0xcf>;
 def SALC : Form<"salc", 0xd6>;
 def XLAT : Form<"xlat", 0xd7>;
 def HLT : Form<"hlt", 0xf4>;
-def CMC : Form<"cmc", 0xf5>;
-def CLC : Form<"clc", 0xf8>;
-def STC : Form<"stc", 0xf9>;
+let Defs = [CF] in {
+  def CMC : Form<"cmc", 0xf5> { let Uses = [CF]; }
+  def CLC : Form<"clc", 0xf8>;
+  def STC : Form<"stc", 0xf9>;
+}
 def CLI : Form<"cli", 0xfa>;
 def STI : Form<"sti", 0xfb>;
 def CLD : Form<"cld", 0xfc>;

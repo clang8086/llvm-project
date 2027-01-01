@@ -27,7 +27,15 @@
 
 namespace llvm {
 namespace I8086ISD {
-enum NodeType { RET_GLUE = ISD::BUILTIN_OP_END, CALL, PUSH };
+enum NodeType {
+  RET_GLUE = ISD::BUILTIN_OP_END,
+  CALL,
+  PUSH,
+  CMP,
+  TEST,
+  BR_CC,
+  SELECT_CC
+};
 }
 
 struct I8086MachineFunctionInfo final : MachineFunctionInfo {
@@ -54,6 +62,20 @@ public:
 class I8086InstrInfo final : public I8086GenInstrInfo {
 public:
   I8086InstrInfo(const TargetSubtargetInfo &STI, const I8086RegisterInfo &RI);
+  unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
+  bool isBranchOffsetInRange(unsigned Opcode, int64_t Offset) const override;
+  MachineBasicBlock *getBranchDestBlock(const MachineInstr &MI) const override;
+  bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
+                     MachineBasicBlock *&FBB,
+                     SmallVectorImpl<MachineOperand> &Cond,
+                     bool AllowModify) const override;
+  unsigned insertBranch(MachineBasicBlock &MBB, MachineBasicBlock *TBB,
+                        MachineBasicBlock *FBB, ArrayRef<MachineOperand> Cond,
+                        const DebugLoc &DL, int *BytesAdded) const override;
+  unsigned removeBranch(MachineBasicBlock &MBB,
+                        int *BytesRemoved) const override;
+  bool
+  reverseBranchCondition(SmallVectorImpl<MachineOperand> &Cond) const override;
   void copyPhysReg(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
                    const DebugLoc &DL, Register DestReg, Register SrcReg,
                    bool KillSrc, bool RenamableDest,
@@ -96,9 +118,17 @@ public:
   MVT getScalarShiftAmountTy(const DataLayout &DL, EVT VT) const override {
     return MVT::i8;
   }
+  ShiftLegalizationStrategy
+  preferredShiftLegalizationStrategy(SelectionDAG &DAG, SDNode *N,
+                                     unsigned ExpansionFactor) const override;
+  void ReplaceNodeResults(SDNode *N, SmallVectorImpl<SDValue> &Results,
+                          SelectionDAG &DAG) const override;
   bool isOffsetFoldingLegal(const GlobalAddressSDNode *GA) const override {
     return true;
   }
+  MachineBasicBlock *
+  EmitInstrWithCustomInserter(MachineInstr &MI,
+                              MachineBasicBlock *MBB) const override;
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
   SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,
                                bool IsVarArg,
